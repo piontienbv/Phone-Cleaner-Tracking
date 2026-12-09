@@ -1,11 +1,15 @@
 import json
+from pathlib import Path
+import shutil
 import socket
+import subprocess
+import tempfile
 import threading
 import unittest
 from urllib.request import Request, urlopen
 
 from qa_tool.adb_bridge import AdbLogcatBridge, parse_adb_devices_output
-from qa_tool.server import create_qa_http_server, find_available_port
+from qa_tool.server import REPO_ROOT, create_qa_http_server, find_available_port
 
 
 class ServerAndAdbBridgeTest(unittest.TestCase):
@@ -143,9 +147,119 @@ class ServerAndAdbBridgeTest(unittest.TestCase):
             st_csv, _, csv_text = api_get("/api/export?format=csv")
             self.assertEqual(200, st_csv)
             self.assertIn("seq_id,timestamp,record_type", csv_text)
+
+            # 6. Phục vụ giao diện tĩnh Web QA Workbench
+            st_html, _, html_text = api_get("/")
+            self.assertEqual(200, st_html)
+            self.assertIn("Phone Cleaner — Tracking QA Workbench", html_text)
+
+            st_css, _, css_text = api_get("/static/styles.css")
+            self.assertEqual(200, st_css)
+            self.assertIn("--bg-app", css_text)
+
+            st_js, _, js_text = api_get("/static/app.js")
+            self.assertEqual(200, st_js)
+            self.assertIn("loadInitialMeta", js_text)
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+    def test_run_sh_auto_pulls_latest_code_and_handles_offline_or_dirty_tree(self) -> None:
+        run_sh = REPO_ROOT / "run.sh"
+        self.assertTrue(run_sh.is_file(), "Thiếu tệp run.sh ở thư mục gốc của repo")
+
+        # 1. Chạy --check trực tiếp trên repo chưa cấu hình remote vẫn thoát 0 an toàn
+        direct = subprocess.run(
+            ["bash", str(run_sh), "--check"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(0, direct.returncode, direct.stdout + direct.stderr)
+
+        # 2. Giả lập Tester đã clone repo từ origin, sau đó dev push commit mới lên origin ->
+        #    khi Tester chạy ./run.sh, script tự động git pull cập nhật commit mới nhất!
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            origin_bare = tmp_path / "origin.git"
+            dev_work = tmp_path / "dev"
+            tester_clone = tmp_path / "tester"
+
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(origin_bare)], check=True, capture_output=True)
+            subprocess.run(["git", "clone", str(REPO_ROOT), str(dev_work)], check=True, capture_output=True)
+            # Copy cả run.sh hiện tại vào dev_work phòng khi chưa commit
+            shutil.copy2(run_sh, dev_work / "run.sh")
+            for sub in ("qa_tool", "tests"):
+                if (dev_work / sub).exists():
+                    shutil.rmtree(dev_work / sub)
+                shutil.copytree(REPO_ROOT / sub, dev_work / sub)
+
+            subprocess.run(["git", "-C", str(dev_work), "config", "user.email", "qa@test.local"], check=True)
+            subprocess.run(["git", "-C", str(dev_work), "config", "user.name", "QA Bot"], check=True)
+            subprocess.run(["git", "-C", str(dev_work), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(dev_work), "commit", "--allow-empty", "-m", "chore: baseline for tester"],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(dev_work), "remote", "set-url", "origin", str(origin_bare)],
+                check=True,
+            )
+            subprocess.run(["git", "-C", str(dev_work), "push", "-u", "origin", "main"], check=True, capture_output=True)
+
+            # Tester clone bản cũ về máy
+            subprocess.run(["git", "clone", str(origin_bare), str(tester_clone)], check=True, capture_output=True)
+            old_sha = subprocess.check_output(
+                ["git", "-C", str(tester_clone), "rev-parse", "HEAD"], text=True
+            ).strip()
+
+            # Dev đẩy bản cập nhật mới lên origin
+            (dev_work / "VERSION_NOTE.txt").write_text("updated-spec-v2\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(dev_work), "add", "VERSION_NOTE.txt"], check=True)
+            subprocess.run(
+                ["git", "-C", str(dev_work), "commit", "-m", "feat: update tracking rules v2"],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(["git", "-C", str(dev_work), "push", "origin", "main"], check=True, capture_output=True)
+            latest_sha = subprocess.check_output(
+                ["git", "-C", str(dev_work), "rev-parse", "HEAD"], text=True
+            ).strip()
+            self.assertNotEqual(old_sha, latest_sha)
+
+            # Tester chạy ./run.sh --check -> phải tự kéo commit mới nhất về!
+            pull_run = subprocess.run(
+                ["bash", str(tester_clone / "run.sh"), "--check"],
+                cwd=str(tester_clone),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(0, pull_run.returncode, pull_run.stdout + pull_run.stderr)
+            tester_sha_after = subprocess.check_output(
+                ["git", "-C", str(tester_clone), "rev-parse", "HEAD"], text=True
+            ).strip()
+            self.assertEqual(latest_sha, tester_sha_after)
+            self.assertTrue((tester_clone / "VERSION_NOTE.txt").is_file())
+
+            # 3. Nếu remote bị mất kết nối / sai URL -> vẫn cảnh báo và không crash (exit 0)
+            subprocess.run(
+                ["git", "-C", str(tester_clone), "remote", "set-url", "origin", "/nonexistent/offline_repo.git"],
+                check=True,
+            )
+            offline_run = subprocess.run(
+                ["bash", str(tester_clone / "run.sh"), "--check"],
+                cwd=str(tester_clone),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(0, offline_run.returncode, offline_run.stdout + offline_run.stderr)
 
 
 if __name__ == "__main__":

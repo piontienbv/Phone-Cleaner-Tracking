@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phone Cleaner — Tracking QA Workbench (Ver 1.0.4)</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-block">
+      <div class="brand-logo">QA</div>
+      <div>
+        <h1>Phone Cleaner — Tracking QA Workbench</h1>
+        <div class="brand-sub">
+          <span class="pill pill-spec">Sheet: Ver 1.0.4 (17 Features)</span>
+          <span id="gitVersionBadge" class="pill pill-git">git: ...</span>
+          <span id="checkpointBadge" class="pill pill-checkpoint">Mốc test: #1</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="toolbar-actions">
+      <div class="adb-bar">
+        <span id="adbLiveDot" class="status-dot dot-idle"></span>
+        <select id="adbDeviceSelect" title="Chọn thiết bị Android cắm USB">
+          <option value="">Đang kiểm tra ADB...</option>
+        </select>
+        <button id="btnRefreshDevices" class="btn btn-ghost" title="Quét lại danh sách thiết bị USB">Làm mới</button>
+        <button id="btnToggleAdb" class="btn btn-primary">Bắt ADB Trực Tiếp</button>
+        <button id="btnClearAdb" class="btn btn-ghost" title="Xóa bộ đệm Logcat cũ trên điện thoại (adb logcat -c)">Xóa đệm ADB</button>
+      </div>
+
+      <div class="action-group">
+        <button id="btnOpenPaste" class="btn btn-secondary">Dán Logcat</button>
+        <button id="btnLoadDemo" class="btn btn-ghost" title="Nạp bộ log mẫu có đủ PASS, BẮN TRÙNG và SAI SPEC để xem thử">Log Mẫu Demo</button>
+        <button id="btnResetSession" class="btn btn-danger-ghost">Xóa Log</button>
+        <a href="/api/export?format=md" class="btn btn-outline" download>Xuất .MD</a>
+        <a href="/api/export?format=csv" class="btn btn-outline" download>Xuất .CSV</a>
+      </div>
+    </div>
+  </header>
+
+  <section class="kpi-strip">
+    <div class="kpi-card kpi-pass">
+      <span class="kpi-label">Hợp lệ (PASS)</span>
+      <strong id="kpiPassCount">0</strong>
+    </div>
+    <div class="kpi-card kpi-fail">
+      <span class="kpi-label">Sai đặc tả (FAIL)</span>
+      <strong id="kpiFailCount">0</strong>
+    </div>
+    <div class="kpi-card kpi-dup">
+      <span class="kpi-label">Bắn trùng (DUPLICATE)</span>
+      <strong id="kpiDupCount">0</strong>
+    </div>
+    <div class="kpi-card kpi-cov">
+      <span class="kpi-label">Phễu 17 Tính Năng (Quét / Action)</span>
+      <strong id="kpiFunnelCov">0/17 • 0/17</strong>
+    </div>
+    <div class="kpi-card kpi-prop">
+      <span class="kpi-label">7 User Properties Đạt</span>
+      <strong id="kpiPropCov">0/7</strong>
+    </div>
+  </section>
+
+  <div id="toastBanner" class="toast hidden"></div>
+
+  <main class="workbench">
+    <!-- CỘT TRÁI: HƯỚNG DẪN BƯỚC TEST & MÔ PHỎNG TRỰC DIỆN -->
+    <aside class="pane pane-left">
+      <div class="segmented-tabs">
+        <button class="seg-btn active" data-left-tab="direct">Chọn Trực Diện 17 Tính Năng</button>
+        <button class="seg-btn" data-left-tab="scenarios">Kịch Bản Chuẩn (12 Case)</button>
+      </div>
+
+      <!-- CHẾ ĐỘ 1: CHỌN TRỰC DIỆN 17 TÍNH NĂNG -->
+      <div id="leftTabDirect" class="left-tab-body">
+        <div class="panel-box">
+          <div class="panel-header-row">
+            <h2>Bộ Tạo Bước Test &amp; Chấm Trực Diện</h2>
+            <button id="btnMarkCheckpointDirect" class="btn btn-accent">Đánh dấu mốc &amp; Test</button>
+          </div>
+          <p class="hint-text">
+            Chọn bất kỳ tính năng và hành động nào bên dưới — công cụ sẽ chỉ rõ các bước bấm trên điện thoại, log mong đợi và tự động chấm <strong>PASS / FAIL</strong> ngay khi máy bắn event.
+          </p>
+
+          <div class="form-grid">
+            <label>
+              <span>1. Tính năng (`feature_name` — đủ 17 luồng)</span>
+              <select id="simFeatureSelect"></select>
+            </label>
+            <label>
+              <span>2. Thao tác cần kiểm tra</span>
+              <select id="simActionSelect"></select>
+            </label>
+            <label id="simQualityWrap">
+              <span>3. Mức chất lượng nén (`compress_quality`)</span>
+              <select id="simQualitySelect">
+                <option value="balanced">balanced (Mặc định - 75)</option>
+                <option value="light">light (Nén nhẹ - 90)</option>
+                <option value="maximum">maximum (Nén tối đa - 55)</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="simBadgesRow" class="badge-row"></div>
+        </div>
+
+        <div id="directSimulationResult" class="sim-detail-card"></div>
+      </div>
+
+      <!-- CHẾ ĐỘ 2: DANH SÁCH 12 KỊCH BẢN CHUẨN -->
+      <div id="leftTabScenarios" class="left-tab-body hidden">
+        <div class="filter-bar" id="scenarioGroupFilters"></div>
+        <div id="scenarioListContainer" class="scenario-list"></div>
+        <div id="scenarioDetailContainer" class="sim-detail-card"></div>
+      </div>
+    </aside>
+
+    <!-- CỘT PHẢI: LUỒNG LOGCAT, USER PROPERTIES & MA TRẬN ĐỘ PHỦ -->
+    <section class="pane pane-right">
+      <div class="right-tabs">
+        <button class="rtab-btn active" data-right-tab="stream">Luồng Sự Kiện &amp; Chấm Điểm</button>
+        <button class="rtab-btn" data-right-tab="props">7 User Properties &amp; Máy Tính Bucket</button>
+        <button class="rtab-btn" data-right-tab="matrix">Ma Trận Độ Phủ (17 Features)</button>
+        <button class="rtab-btn" data-right-tab="spec">Tra Cứu Đặc Tả Ver 1.0.4</button>
+      </div>
+
+      <!-- TAB 1: LUỒNG LOGCAT TRỰC TIẾP -->
+      <div id="rightTabStream" class="right-tab-body">
+        <div class="stream-toolbar">
+          <input
+            type="search"
+            id="logSearchInput"
+            placeholder="Tìm theo tên event, feature_name, tham số (vd: image_category, quota)..."
+          />
+          <div class="chip-filters" id="logStatusFilters">
+            <button class="chip active" data-filter="ALL">Tất cả</button>
+            <button class="chip" data-filter="V104">Chỉ Ver 1.0.4</button>
+            <button class="chip" data-filter="PASS">PASS</button>
+            <button class="chip" data-filter="FAIL">FAIL</button>
+            <button class="chip" data-filter="DUPLICATE">BẮN TRÙNG</button>
+          </div>
+          <label class="autoscroll-toggle">
+            <input type="checkbox" id="autoScrollCheck" checked />
+            <span>Tự cuộn</span>
+          </label>
+        </div>
+
+        <div id="logStreamContainer" class="log-stream"></div>
+      </div>
+
+      <!-- TAB 2: 7 USER PROPERTIES & MÁY TÍNH BUCKET -->
+      <div id="rightTabProps" class="right-tab-body hidden">
+        <div class="section-block">
+          <h3>Giá Trị Thực Tế 7 User Properties Bắt Được Từ Thiết Bị</h3>
+          <div id="userPropsGrid" class="props-grid"></div>
+        </div>
+
+        <div class="section-block calc-card">
+          <h3>Máy Tính Nhẩm Kết Quả Chuẩn Theo Hệ Nhị Phân Của App (1 GB = 1024 MB)</h3>
+          <p class="hint-text">
+            Nhập thông số bộ nhớ máy test và dung lượng vừa thao tác để biết chính xác User Property &amp; tham số `space_saved_mb` app phải bắn ra.
+          </p>
+          <div class="calc-grid">
+            <label>
+              <span>Tổng bộ nhớ máy (GB)</span>
+              <input type="number" id="calcTotalGb" value="128" min="1" step="0.1" />
+            </label>
+            <label>
+              <span>Bộ nhớ còn trống (GB)</span>
+              <input type="number" id="calcFreeGb" value="12.5" min="0" step="0.1" />
+            </label>
+            <label>
+              <span>Đã dọn tích lũy trước đó (MB)</span>
+              <input type="number" id="calcPrevMb" value="0" min="0" step="0.1" />
+            </label>
+            <label>
+              <span>Loại hành động vừa làm</span>
+              <select id="calcActionSource">
+                <option value="delete">Delete (Xóa trực tiếp — CÓ cộng)</option>
+                <option value="move_to_trash">Move to Trash (Chuyển thùng rác — KHÔNG cộng)</option>
+                <option value="compress">Compress (Nén giảm dung lượng — CÓ cộng)</option>
+                <option value="uninstall">Uninstall (Gỡ ứng dụng — CÓ cộng)</option>
+                <option value="trash_delete">Trash Delete (Xóa vĩnh viễn trong Trash — CÓ cộng)</option>
+              </select>
+            </label>
+            <label>
+              <span>Dung lượng vừa xử lý / tiết kiệm (MB)</span>
+              <input type="number" id="calcDeltaMb" value="25" min="0" step="0.01" />
+            </label>
+            <div class="calc-btn-wrap">
+              <button id="btnRunCalc" class="btn btn-primary">Tính Kết Quả Mong Đợi</button>
+            </div>
+          </div>
+          <div id="calcResultBox" class="calc-output"></div>
+        </div>
+      </div>
+
+      <!-- TAB 3: MA TRẬN ĐỘ PHỦ -->
+      <div id="rightTabMatrix" class="right-tab-body hidden">
+        <div class="section-block">
+          <h3>1. Phễu 17 Tính Năng (`feature_scan_complete` &amp; `feature_action_complete`)</h3>
+          <p class="hint-text">Bấm vào bất kỳ dòng nào để mở nhanh hướng dẫn test tính năng đó ở cột trái.</p>
+          <div id="funnelMatrixWrap" class="table-wrap"></div>
+        </div>
+
+        <div class="section-block">
+          <h3>2. Nhóm 7 Tính Năng `category_cleaner_action` (5 Bước)</h3>
+          <div id="categoryMatrixWrap" class="table-wrap"></div>
+        </div>
+
+        <div class="section-block">
+          <h3>3. Cổng Hạn Mức `quota_limit_reached` &amp; `quota_dialog_action`</h3>
+          <div id="quotaMatrixWrap" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- TAB 4: ĐẶC TẢ GỐC -->
+      <div id="rightTabSpec" class="right-tab-body hidden">
+        <div id="specReferenceContainer" class="spec-ref"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL DÁN LOGCAT TỪ ANDROID STUDIO -->
+  <div id="pasteModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Dán Logcat `TESTERCHECKTRACKING`</h3>
+        <button id="btnClosePaste" class="btn btn-ghost">Đóng</button>
+      </div>
+      <p class="hint-text">
+        Trong Android Studio Logcat, lọc theo từ khóa <code>TESTERCHECKTRACKING</code>, copy các dòng log và dán vào bên dưới. Công cụ tự bóc tách mọi định dạng thời gian và bảng.
+      </p>
+      <textarea
+        id="pasteTextarea"
+        rows="12"
+        placeholder="Ví dụ:&#10;11:35:02.764 D TESTERCHECKTRACKING: logEvent: feature_action_complete (items_processed : 1) (compress_quality : none) (space_saved_mb : 0.38) (feature_name : image_category) (action_type : delete)"
+      ></textarea>
+      <div class="modal-footer">
+        <label class="autoscroll-toggle">
+          <input type="checkbox" id="pasteMarkCheckpointCheck" />
+          <span>Đặt mốc test mới trước khi nạp đoạn log này</span>
+        </label>
+        <div class="action-group">
+          <button id="btnClearTextarea" class="btn btn-ghost">Xóa ô nhập</button>
+          <button id="btnSubmitPaste" class="btn btn-primary">Phân Tích &amp; Chấm Điểm Ngay</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
