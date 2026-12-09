@@ -1,0 +1,152 @@
+import json
+import socket
+import threading
+import unittest
+from urllib.request import Request, urlopen
+
+from qa_tool.adb_bridge import AdbLogcatBridge, parse_adb_devices_output
+from qa_tool.server import create_qa_http_server, find_available_port
+
+
+class ServerAndAdbBridgeTest(unittest.TestCase):
+    """Kiểm thử cầu nối ADB chỉ-đọc, tự chọn cổng trống và toàn bộ REST API của HTTP Server."""
+
+    def test_adb_bridge_handles_missing_binary_and_parses_device_list(self) -> None:
+        bridge = AdbLogcatBridge(adb_binary="/nonexistent/adb_binary_xyz")
+        info = bridge.list_devices()
+        self.assertFalse(info["adb_available"])
+        self.assertEqual([], info["devices"])
+
+        sample_output = (
+            "List of devices attached\n"
+            "ACALJV5918H01039       device usb:1-2 product:LGN-LX2 model:LGN_LX2 device:HNLGN-M transport_id:4\n"
+            "emulator-5554          unauthorized transport_id:5\n\n"
+        )
+        parsed = parse_adb_devices_output(sample_output)
+        self.assertEqual(2, len(parsed))
+        self.assertEqual("ACALJV5918H01039", parsed[0]["serial"])
+        self.assertEqual("device", parsed[0]["state"])
+        self.assertEqual("LGN_LX2", parsed[0]["model"])
+        self.assertEqual("unauthorized", parsed[1]["state"])
+
+    def test_find_available_port_falls_back_when_preferred_busy(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+            occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen(1)
+            busy_port = occupied.getsockname()[1]
+            chosen = find_available_port("127.0.0.1", preferred_port=busy_port)
+            self.assertNotEqual(busy_port, chosen)
+            self.assertGreater(chosen, 0)
+
+    def test_http_api_end_to_end(self) -> None:
+        bridge = AdbLogcatBridge(adb_binary="/nonexistent/adb_binary_xyz")
+        httpd = create_qa_http_server(host="127.0.0.1", port=0, adb_bridge=bridge)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{port}"
+
+        def api_get(path: str):
+            with urlopen(f"{base_url}{path}", timeout=5) as resp:
+                return resp.status, resp.headers, resp.read().decode("utf-8")
+
+        def api_post(path: str, payload: dict):
+            data = json.dumps(payload).encode("utf-8")
+            req = Request(
+                f"{base_url}{path}",
+                data=data,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+
+        try:
+            # 1. GET /api/meta
+            status, _, body = api_get("/api/meta")
+            self.assertEqual(200, status)
+            meta = json.loads(body)
+            self.assertEqual(7, len(meta["user_properties_spec"]))
+            self.assertEqual(5, len(meta["events_spec"]))
+            self.assertEqual(17, len(meta["feature_catalog"]))
+            self.assertFalse(meta["adb"]["adb_available"])
+
+            # 2. POST /api/logs/paste (use_demo=True)
+            st, paste_res = api_post("/api/logs/paste", {"use_demo": True})
+            self.assertEqual(200, st)
+            self.assertGreater(paste_res["ingested_count"], 10)
+            self.assertGreaterEqual(paste_res["snapshot"]["counts"]["PASS"], 10)
+            self.assertGreaterEqual(paste_res["snapshot"]["counts"]["DUPLICATE"], 1)
+            self.assertGreaterEqual(paste_res["snapshot"]["counts"]["FAIL"], 1)
+
+            # 3. POST /api/calculator
+            st, calc_del = api_post(
+                "/api/calculator",
+                {
+                    "total_gb": 128,
+                    "free_gb": 12.5,
+                    "previous_cleaned_mb": 80,
+                    "action_source": "delete",
+                    "delta_mb": 30,
+                },
+            )
+            self.assertEqual(200, st)
+            self.assertEqual("5_15GB", calc_del["storage_free_bucket"])
+            self.assertEqual("90", calc_del["storage_used_pct"])
+            self.assertEqual("100_500MB", calc_del["total_cleaned_mb_bucket"])
+
+            st, calc_trash = api_post(
+                "/api/calculator",
+                {
+                    "total_gb": 128,
+                    "free_gb": 12.5,
+                    "previous_cleaned_mb": 80,
+                    "action_source": "move_to_trash",
+                    "delta_mb": 30,
+                },
+            )
+            self.assertEqual(200, st)
+            self.assertEqual(0.0, calc_trash["counted_delta_mb"])
+            self.assertEqual("<100MB", calc_trash["total_cleaned_mb_bucket"])
+
+            # 4. POST /api/session/checkpoint + /api/simulate
+            _, cp_res = api_post("/api/session/checkpoint", {})
+            self.assertGreater(cp_res["checkpoint_seq"], 1)
+            _, _ = api_post(
+                "/api/logs/paste",
+                {
+                    "text": (
+                        "12:00:01.000 D TESTERCHECKTRACKING: logEvent: feature_action_complete "
+                        "(feature_name : image_category) (action_type : delete) (items_processed : 1) "
+                        "(space_saved_mb : 1.5) (compress_quality : none)\n"
+                        "12:00:01.005 D TESTERCHECKTRACKING: logEvent: category_cleaner_action "
+                        "(category_type : image_category) (step : action_success) (items_count : 1) (size_mb : 1.5)\n"
+                    )
+                },
+            )
+            _, sim_res = api_post(
+                "/api/simulate",
+                {
+                    "feature_name": "image_category",
+                    "action_mode": "delete",
+                    "compress_quality": "none",
+                },
+            )
+            self.assertEqual("PASS", sim_res["overall_status"])
+
+            # 5. GET /api/export?format=md & csv
+            st_md, _, md_text = api_get("/api/export?format=md")
+            self.assertEqual(200, st_md)
+            self.assertIn("Báo Cáo Kiểm Thử Tracking", md_text)
+
+            st_csv, _, csv_text = api_get("/api/export?format=csv")
+            self.assertEqual(200, st_csv)
+            self.assertIn("seq_id,timestamp,record_type", csv_text)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
