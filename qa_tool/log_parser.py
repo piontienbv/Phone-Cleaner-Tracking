@@ -5,13 +5,12 @@ Hỗ trợ tất cả định dạng thực tế Tester thường gặp:
 - `adb logcat -v threadtime`
 - Bảng Logcat mới của Android Studio (Koala / Ladybug / Meerkat) khi copy-paste
 - Dòng rút gọn bắt đầu trực tiếp bằng `logEvent:`, `setUserProperty:` hoặc `logScreen:`
-- Dòng chứa mã màu ANSI từ terminal
+- Dòng chứa mã màu ANSI từ terminal và giá trị tham số có chứa dấu ngoặc đơn `(...)`
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
 import re
 from typing import Any
 
@@ -23,14 +22,21 @@ _TIMESTAMP_RE = re.compile(
     r"(?P<hour>\d{2}):(?P<minute>\d{2}):(?P<second>\d{2})(?:[.,](?P<millis>\d{1,6}))?"
 )
 
+# Bắt PID của tiến trình Android để nhận biết khi Tester Force Stop / mở lại app (Cold Start)
+_PID_PAREN_RE = re.compile(r"TESTERCHECKTRACKING\(\s*(?P<pid>\d+)\s*\)")
+_PID_THREADTIME_RE = re.compile(r"\b(?P<pid>\d+)-\d+\s+(?:[A-Za-z0-9_.]+\s+)?(?:[DIWEFV]\s+)?TESTERCHECKTRACKING\b")
+
 # Bắt phần nội dung sau logEvent: / setUserProperty: / logScreen:
 _PAYLOAD_RE = re.compile(
     r"(?:TESTERCHECKTRACKING[^\n]*?(?::|\s[DIWEFV]\s)\s*|\b)"
     r"(?P<kind>logEvent|setUserProperty|logScreen):\s*(?P<body>.+)$"
 )
 
-# Bắt từng cặp (key : value) theo định dạng của FirebaseAnalyticsLoggerImpl.kt
-_PARAM_PAIR_RE = re.compile(r"\(\s*([A-Za-z0-9_.-]+)\s*:\s*([^()]*?)\s*\)")
+# Bắt từng cặp (key : value) theo định dạng của FirebaseAnalyticsLoggerImpl.kt,
+# kể cả khi value bên trong chứa dấu ngoặc đơn như `(note : photo (1).jpg) (count : 2)`
+_PARAM_PAIR_RE = re.compile(
+    r"\(\s*([A-Za-z0-9_.-]+)\s*:\s*(.*?)\s*\)(?=\s*\(\s*[A-Za-z0-9_.-]+\s*:|\s*$)"
+)
 
 
 @dataclass
@@ -45,6 +51,7 @@ class ParsedLogRecord:
     name: str
     params: dict[str, str] = field(default_factory=dict)
     property_value: str | None = None
+    pid: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Chuyển đổi bản ghi sang dict tuần tự hóa JSON."""
@@ -52,7 +59,7 @@ class ParsedLogRecord:
 
 
 def _extract_timestamp(clean_line: str) -> tuple[str | None, float | None]:
-    """Trích xuất chuỗi giờ HH:MM:SS.mmm và mốc giây tương đối phục vụ phát hiện bắn trùng."""
+    """Trích xuất chuỗi giờ HH:MM:SS.mmm và mốc giây đồng nhất trong ngày (an toàn cả ngày 29/02 và trộn định dạng)."""
     match = _TIMESTAMP_RE.search(clean_line[:45])
     if not match:
         return None, None
@@ -65,19 +72,19 @@ def _extract_timestamp(clean_line: str) -> tuple[str | None, float | None]:
     frac = int(millis_norm) / 1000.0
 
     ts_text = f"{hour:02d}:{minute:02d}:{second:02d}.{millis_norm}"
-
-    month = match.group("month")
-    day = match.group("day")
-    year = int(match.group("year")) if match.group("year") else 2026
-    if month and day:
-        try:
-            dt = datetime(year, int(month), int(day), hour, minute, second)
-            return ts_text, dt.timestamp() + frac
-        except ValueError:
-            pass
-
     seconds_in_day = hour * 3600 + minute * 60 + second + frac
     return ts_text, float(seconds_in_day)
+
+
+def _extract_pid(clean_line: str) -> str | None:
+    """Trích xuất PID của tiến trình ứng dụng từ dòng Logcat nếu có."""
+    m1 = _PID_PAREN_RE.search(clean_line)
+    if m1:
+        return m1.group("pid")
+    m2 = _PID_THREADTIME_RE.search(clean_line)
+    if m2:
+        return m2.group("pid")
+    return None
 
 
 def parse_log_line(line: str, seq_id: int = 0) -> ParsedLogRecord | None:
@@ -107,6 +114,7 @@ def parse_log_line(line: str, seq_id: int = 0) -> ParsedLogRecord | None:
         return None
 
     ts_text, epoch_hint = _extract_timestamp(clean)
+    pid = _extract_pid(clean)
 
     if kind == "setUserProperty":
         if "=" not in body:
@@ -125,6 +133,7 @@ def parse_log_line(line: str, seq_id: int = 0) -> ParsedLogRecord | None:
             name=prop_name,
             params={},
             property_value=prop_val,
+            pid=pid,
         )
 
     if kind == "logScreen":
@@ -134,9 +143,10 @@ def parse_log_line(line: str, seq_id: int = 0) -> ParsedLogRecord | None:
             timestamp_text=ts_text,
             epoch_hint_sec=epoch_hint,
             record_type="screen",
-            name=body.split()[0].strip(),
+            name=body.strip(),
             params={},
             property_value=None,
+            pid=pid,
         )
 
     # kind == "logEvent"
@@ -164,6 +174,7 @@ def parse_log_line(line: str, seq_id: int = 0) -> ParsedLogRecord | None:
         name=event_name,
         params=params,
         property_value=None,
+        pid=pid,
     )
 
 

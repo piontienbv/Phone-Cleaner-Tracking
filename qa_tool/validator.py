@@ -29,7 +29,7 @@ from qa_tool.spec_v104 import (
 )
 
 _INT_RE = re.compile(r"^\d+$")
-_DOUBLE_RE = re.compile(r"^\d+(?:\.\d{1,2})?$")
+_DOUBLE_RE = re.compile(r"^(?:\d+(?:\.\d{1,2})?|\d+(?:\.\d+)?[eE]\+?\d+)$")
 
 
 @dataclass
@@ -102,7 +102,6 @@ def validate_single_record(record: ParsedLogRecord) -> tuple[bool, list[Validati
 
     event_spec = EVENTS_SPEC.get(record.name)
     if event_spec is None:
-        # Sự kiện màn hình / nút bấm thuộc Phase 1 hoặc Phase 2 -> giữ làm ngữ cảnh INFO
         return False, issues
 
     expected_params: dict[str, dict[str, Any]] = event_spec["params"]
@@ -248,6 +247,24 @@ def validate_single_record(record: ParsedLogRecord) -> tuple[bool, list[Validati
         act = actual_params.get("action_type", "")
         qual = actual_params.get("compress_quality", "")
 
+        if feat in FEATURE_CATALOG and act:
+            supported_acts = [
+                a
+                for a in FEATURE_CATALOG[feat]["actions"]
+                if a not in {"scan_has_items", "scan_empty"}
+            ]
+            if act not in supported_acts:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        field="action_type",
+                        message=(
+                            f"Tính năng `{feat}` không hỗ trợ `action_type = {act}` "
+                            f"(hỗ trợ: {', '.join(supported_acts)})."
+                        ),
+                    )
+                )
+
         if act in {"delete", "move_to_trash", "uninstall"} and qual and qual != "none":
             issues.append(
                 ValidationIssue(
@@ -279,20 +296,26 @@ def validate_single_record(record: ParsedLogRecord) -> tuple[bool, list[Validati
                         ),
                     )
                 )
-        if feat == "app_manager" and act and act != "uninstall":
-            issues.append(
-                ValidationIssue(
-                    severity="error",
-                    field="action_type",
-                    message=f"`app_manager` chỉ hỗ trợ `action_type = uninstall` (nhận được `{act}`).",
-                )
-            )
 
     elif record.name == "category_cleaner_action":
         cat = actual_params.get("category_type", "")
         step = actual_params.get("step", "")
         cnt = parsed_ints.get("items_count")
         sz = parsed_doubles.get("size_mb")
+
+        if cat in CATEGORY_CATALOG and step:
+            supported_steps = CATEGORY_CATALOG[cat]["supported_steps"]
+            if step not in supported_steps:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        field="step",
+                        message=(
+                            f"Nhóm `{cat}` không hỗ trợ `step = {step}` "
+                            f"(hỗ trợ: {', '.join(supported_steps)})."
+                        ),
+                    )
+                )
 
         if step in {"scan_start", "empty_show"} or cat == "device_status":
             reason = f"step = {step}" if step in {"scan_start", "empty_show"} else "category_type = device_status"
@@ -331,7 +354,9 @@ class TrackingQaSession:
             self._records: list[EvaluatedRecord] = []
             self._next_seq: int = 1
             self._checkpoint_seq: int = 1
-            self._last_event_seen: dict[tuple[Any, ...], tuple[float | None, float, int]] = {}
+            self._last_pid: str | None = None
+            self._last_event_seen: dict[tuple[Any, ...], tuple[float | None, float | None, int]] = {}
+            self._dedup_prop_values: dict[str, str | None] = {}
             self._user_properties: dict[str, dict[str, Any]] = {
                 prop_name: {
                     "name": prop_name,
@@ -339,6 +364,7 @@ class TrackingQaSession:
                     "previous_value": None,
                     "update_count": 0,
                     "duplicate_count": 0,
+                    "ever_passed": False,
                     "last_timestamp": None,
                     "status": "WAITING",
                     "history": [],
@@ -349,9 +375,11 @@ class TrackingQaSession:
                 self._manual_verdicts.clear()
 
     def mark_checkpoint(self) -> int:
-        """Đánh dấu mốc thứ tự log bắt đầu một lượt kiểm thử kịch bản mới."""
+        """Đánh dấu mốc thứ tự log bắt đầu một lượt kiểm thử mới và làm mới baseline phát hiện bắn trùng."""
         with self._lock:
             self._checkpoint_seq = self._next_seq
+            self._last_event_seen.clear()
+            self._dedup_prop_values.clear()
             return self._checkpoint_seq
 
     def get_checkpoint(self) -> int:
@@ -381,14 +409,21 @@ class TrackingQaSession:
             parsed = parse_log_line(line, seq_id=self._next_seq)
             if parsed is None:
                 return None
-            return self._ingest_single_unlocked(parsed, received_at_sec or time.time())
+            return self._ingest_single_unlocked(
+                parsed,
+                received_at_sec if received_at_sec is not None else time.time(),
+                is_batch_paste=False,
+            )
 
     def ingest_text(self, text: str, received_at_sec: float | None = None) -> list[EvaluatedRecord]:
         """Phân tích và chấm điểm một đoạn văn bản Logcat nhiều dòng (dùng cho Paste Logcat)."""
         with self._lock:
             raw_records = parse_log_text(text, start_seq=self._next_seq)
             now = received_at_sec if received_at_sec is not None else time.time()
-            return [self._ingest_single_unlocked(rec, now) for rec in raw_records]
+            return [
+                self._ingest_single_unlocked(rec, now, is_batch_paste=True)
+                for rec in raw_records
+            ]
 
     def ingest_records(
         self,
@@ -401,7 +436,7 @@ class TrackingQaSession:
             out: list[EvaluatedRecord] = []
             for rec in records:
                 rec.seq_id = self._next_seq
-                out.append(self._ingest_single_unlocked(rec, now))
+                out.append(self._ingest_single_unlocked(rec, now, is_batch_paste=True))
             return out
 
     def _event_dedup_key(self, record: ParsedLogRecord) -> tuple[Any, ...]:
@@ -418,8 +453,18 @@ class TrackingQaSession:
         self,
         record: ParsedLogRecord,
         received_at_sec: float,
+        is_batch_paste: bool = False,
     ) -> EvaluatedRecord:
         self._next_seq = max(self._next_seq, record.seq_id + 1)
+
+        # Nếu tiến trình ứng dụng khởi động mới (PID đổi sau Force Stop / Cold Start),
+        # AppAnalytics.lastSentUserProperties trong bộ nhớ app là mới tinh -> làm mới baseline dedup
+        if record.pid is not None:
+            if self._last_pid is not None and record.pid != self._last_pid:
+                self._dedup_prop_values.clear()
+                self._last_event_seen.clear()
+            self._last_pid = record.pid
+
         is_target, issues = validate_single_record(record)
 
         if not is_target:
@@ -435,24 +480,29 @@ class TrackingQaSession:
 
         status = "FAIL" if issues else "PASS"
 
-        # Kiểm tra bắn trùng User Property (gửi lặp cùng một giá trị liên tiếp)
+        # Kiểm tra bắn trùng User Property trong cùng phiên tiến trình / cùng mốc checkpoint
         if record.record_type == "user_property" and record.name in self._user_properties:
             prop_state = self._user_properties[record.name]
-            prev_val = prop_state["current_value"]
-            if status == "PASS" and prev_val is not None and prev_val == record.property_value:
-                status = "DUPLICATE"
-                prop_state["duplicate_count"] += 1
-                issues.append(
-                    ValidationIssue(
-                        severity="warning",
-                        field=record.name,
-                        message=(
-                            f"Bắn trùng User Property `{record.name} = {record.property_value}` liên tiếp "
-                            "(giá trị không đổi nhưng vẫn gọi setUserProperty lần nữa)."
-                        ),
+            prev_display_val = prop_state["current_value"]
+            prev_dedup_val = self._dedup_prop_values.get(record.name)
+            if status == "PASS":
+                prop_state["ever_passed"] = True
+                if prev_dedup_val is not None and prev_dedup_val == record.property_value:
+                    status = "DUPLICATE"
+                    prop_state["duplicate_count"] += 1
+                    issues.append(
+                        ValidationIssue(
+                            severity="warning",
+                            field=record.name,
+                            message=(
+                                f"Bắn trùng User Property `{record.name} = {record.property_value}` liên tiếp "
+                                "(giá trị không đổi nhưng vẫn gọi setUserProperty lần nữa trong cùng phiên)."
+                            ),
+                        )
                     )
-                )
-            prop_state["previous_value"] = prev_val
+                self._dedup_prop_values[record.name] = record.property_value
+
+            prop_state["previous_value"] = prev_display_val
             prop_state["current_value"] = record.property_value
             prop_state["update_count"] += 1
             prop_state["last_timestamp"] = record.timestamp_text
@@ -469,16 +519,25 @@ class TrackingQaSession:
         # Kiểm tra bắn trùng Event Ver 1.0.4 trong cửa sổ ngắn (<= duplicate_window_sec)
         elif record.record_type == "event" and status == "PASS":
             dedup_key = self._event_dedup_key(record)
+            wall_clock_for_dedup = None if is_batch_paste else received_at_sec
             prev = self._last_event_seen.get(dedup_key)
             if prev is not None:
                 prev_epoch_hint, prev_wall, prev_seq = prev
                 delta: float | None = None
                 if record.epoch_hint_sec is not None and prev_epoch_hint is not None:
                     raw_delta = record.epoch_hint_sec - prev_epoch_hint
+                    if raw_delta < -43200:
+                        # Qua nửa đêm (23:59:59 -> 00:00:01)
+                        raw_delta += 86400.0
                     if raw_delta >= 0:
                         delta = raw_delta
-                elif record.epoch_hint_sec is None and prev_epoch_hint is None:
-                    delta = max(0.0, received_at_sec - prev_wall)
+                elif (
+                    record.epoch_hint_sec is None
+                    and prev_epoch_hint is None
+                    and wall_clock_for_dedup is not None
+                    and prev_wall is not None
+                ):
+                    delta = max(0.0, wall_clock_for_dedup - prev_wall)
 
                 if delta is not None and delta <= self.duplicate_window_sec:
                     status = "DUPLICATE"
@@ -494,7 +553,7 @@ class TrackingQaSession:
                     )
             self._last_event_seen[dedup_key] = (
                 record.epoch_hint_sec,
-                received_at_sec,
+                wall_clock_for_dedup,
                 record.seq_id,
             )
 
@@ -513,7 +572,7 @@ class TrackingQaSession:
         for prop_name, state in self._user_properties.items():
             user_props_cov[prop_name] = {
                 "seen": state["update_count"] > 0,
-                "passed": state["status"] == "PASS",
+                "passed": bool(state["ever_passed"]),
                 "current_value": state["current_value"],
                 "duplicate_count": state["duplicate_count"],
             }
@@ -637,6 +696,31 @@ class TrackingQaSession:
 
         return True
 
+    def _failed_record_belongs_to_rule(self, ev: EvaluatedRecord, rule: dict[str, Any]) -> bool:
+        """Kiểm tra một bản ghi bị FAIL có thực sự thuộc đúng tính năng/bước mà `rule` đang chờ hay không."""
+        if ev.status != "FAIL":
+            return False
+        r = ev.record
+        if "record_type" in rule and r.record_type != rule["record_type"]:
+            return False
+        if "name" in rule and r.name != rule["name"]:
+            return False
+        if "name_in" in rule and r.name not in rule["name_in"]:
+            return False
+
+        # Đối chiếu các khóa phân biệt tính năng (nếu khóa đó không phải chính trường đang bị sai)
+        discriminator_keys = ("feature_name", "category_type", "feature", "action_type", "step")
+        error_fields = {iss.field for iss in ev.issues}
+        for key, expected_val in rule.get("equals", {}).items():
+            if key in discriminator_keys and key not in error_fields:
+                if key in r.params and r.params.get(key) != expected_val:
+                    return False
+        for key, allowed_set in rule.get("in_set", {}).items():
+            if key in discriminator_keys and key not in error_fields:
+                if key in r.params and r.params.get(key) not in allowed_set:
+                    return False
+        return True
+
     def _evaluate_rules_unlocked(
         self,
         rules: list[dict[str, Any]],
@@ -690,15 +774,11 @@ class TrackingQaSession:
 
             matched = [ev for ev in sliced if self._record_matches_rule(ev, rule)]
             if not matched:
-                # Kiểm tra xem có bản ghi cùng tên event nhưng bị FAIL tham số không
-                same_name_failed = [
-                    ev
-                    for ev in sliced
-                    if ev.status == "FAIL"
-                    and ("name" in rule and ev.record.name == rule["name"])
+                same_target_failed = [
+                    ev for ev in sliced if self._failed_record_belongs_to_rule(ev, rule)
                 ]
-                if same_name_failed:
-                    first_bad = same_name_failed[0]
+                if same_target_failed:
+                    first_bad = same_target_failed[0]
                     msg = "; ".join(i.message for i in first_bad.issues)
                     rule_results.append(
                         {
@@ -743,7 +823,6 @@ class TrackingQaSession:
                     }
                 )
 
-        # Cập nhật lại trạng thái rule âm tính nếu đứng trước hoặc sau rule dương tính đã PASS
         if any_positive_passed:
             for item in rule_results:
                 if item["status"] == "WAITING" and item["detail"] == "Đang chờ thao tác kiểm chứng...":

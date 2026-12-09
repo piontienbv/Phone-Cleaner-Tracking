@@ -126,6 +126,92 @@ class ValidatorAndSessionTest(unittest.TestCase):
         self.assertIn("Báo Cáo Kiểm Thử Tracking", md)
         self.assertIn("image_category", csv_text)
 
+    def test_c1_compress_validation_on_all_6_additional_features_and_unsupported_pairs(self) -> None:
+        session = TrackingQaSession()
+        evaluated = session.ingest_text(
+            # similar_photos nén media nhưng truyền none -> phải FAIL
+            "12:00:01.000 D TESTERCHECKTRACKING: logEvent: feature_action_complete "
+            "(feature_name : similar_photos) (action_type : compress) (items_processed : 1) "
+            "(space_saved_mb : 0.4) (compress_quality : none)\n"
+            # large_files nén ZIP nhưng truyền balanced -> phải FAIL
+            "12:00:02.000 D TESTERCHECKTRACKING: logEvent: feature_action_complete "
+            "(feature_name : large_files) (action_type : compress) (items_processed : 1) "
+            "(space_saved_mb : 0.4) (compress_quality : balanced)\n"
+            # junk_clean không hỗ trợ action_type = compress -> phải FAIL
+            "12:00:03.000 D TESTERCHECKTRACKING: logEvent: feature_action_complete "
+            "(feature_name : junk_clean) (action_type : compress) (items_processed : 1) "
+            "(space_saved_mb : 0.4) (compress_quality : none)\n"
+            # device_status không hỗ trợ step = action_success -> phải FAIL
+            "12:00:04.000 D TESTERCHECKTRACKING: logEvent: category_cleaner_action "
+            "(category_type : device_status) (step : action_success) (items_count : 0) (size_mb : 0.0)\n"
+        )
+        for idx, rec in enumerate(evaluated):
+            self.assertEqual("FAIL", rec.status, f"Bản ghi C1 #{idx} phải FAIL")
+
+    def test_c4_cold_start_after_checkpoint_or_new_pid_passes_and_preserves_coverage(self) -> None:
+        session = TrackingQaSession()
+        session.ingest_text(
+            "10:00:01.000 D/TESTERCHECKTRACKING(10001): setUserProperty: storage_free_bucket = 5_15GB\n"
+            "10:00:01.002 D/TESTERCHECKTRACKING(10001): setUserProperty: storage_used_pct = 80\n"
+            "10:00:01.003 D/TESTERCHECKTRACKING(10001): setUserProperty: perm_all_files = true\n"
+            "10:00:01.004 D/TESTERCHECKTRACKING(10001): setUserProperty: perm_media = full\n"
+            "10:00:01.005 D/TESTERCHECKTRACKING(10001): setUserProperty: perm_notification = true\n"
+            "10:00:01.006 D/TESTERCHECKTRACKING(10001): setUserProperty: user_tier = free\n"
+            "10:00:01.007 D/TESTERCHECKTRACKING(10001): setUserProperty: total_cleaned_mb_bucket = 0\n"
+        )
+        # Tester bấm Đánh dấu mốc & Force Stop mở lại app (kịch bản A1)
+        cp = session.mark_checkpoint()
+        re_emitted = session.ingest_text(
+            "10:05:01.000 D/TESTERCHECKTRACKING(20002): setUserProperty: storage_free_bucket = 5_15GB\n"
+            "10:05:01.002 D/TESTERCHECKTRACKING(20002): setUserProperty: storage_used_pct = 80\n"
+            "10:05:01.003 D/TESTERCHECKTRACKING(20002): setUserProperty: perm_all_files = true\n"
+            "10:05:01.004 D/TESTERCHECKTRACKING(20002): setUserProperty: perm_media = full\n"
+            "10:05:01.005 D/TESTERCHECKTRACKING(20002): setUserProperty: perm_notification = true\n"
+            "10:05:01.006 D/TESTERCHECKTRACKING(20002): setUserProperty: user_tier = free\n"
+            "10:05:01.007 D/TESTERCHECKTRACKING(20002): setUserProperty: total_cleaned_mb_bucket = 0\n"
+        )
+        for ev in re_emitted:
+            self.assertEqual("PASS", ev.status)
+        a1 = session.evaluate_scenario("up_01_cold_start", since_seq=cp)
+        self.assertEqual("PASS", a1["overall_status"])
+
+        # Ngay cả khi có 1 lần bắn trùng trong cùng PID sau đó, độ phủ từng PASS trước đó không tụt về 0/7
+        session.ingest_text(
+            "10:05:02.000 D/TESTERCHECKTRACKING(20002): setUserProperty: user_tier = free\n"
+        )
+        snap = session.get_snapshot()
+        self.assertEqual(7, snap["coverage"]["summary"]["user_properties_passed"])
+
+    def test_i1_i2_i3_rule_isolation_timestampless_paste_and_d2_negative_guard(self) -> None:
+        session = TrackingQaSession()
+        # I1 + I3: Nạp 1 event lỗi của file_category không được làm FAIL kịch bản của video_category,
+        # và không được làm kịch bản âm tính D2 tự động PASS khi chưa test tìm kiếm!
+        session.ingest_text(
+            "12:10:01.000 D TESTERCHECKTRACKING: logEvent: feature_action_complete "
+            "(feature_name : file_category) (action_type : compress) (items_processed : 2) "
+            "(space_saved_mb : 1.2) (compress_quality : balanced)\n"
+        )
+        sim_video = session.evaluate_custom_simulation("video_category", "compress", "balanced")
+        self.assertEqual("WAITING", sim_video["overall_status"])
+
+        d2_before = session.evaluate_scenario("cat_02_search_filter_not_empty_show")
+        self.assertEqual("WAITING", d2_before["overall_status"])
+
+        # Khi Tester thực sự gõ tìm kiếm không khớp trong File Category (không bắn empty_show) -> D2 mới PASS
+        session.ingest_text(
+            "12:10:05.000 D TESTERCHECKTRACKING: logEvent: file_category_no_file_found_show\n"
+        )
+        d2_after = session.evaluate_scenario("cat_02_search_filter_not_empty_show")
+        self.assertEqual("PASS", d2_after["overall_status"])
+
+        # I2: Dán nhiều dòng không có timestamp trong 1 batch không bị báo giả DUPLICATE 0.00s
+        pasted = session.ingest_text(
+            "logEvent: quota_dialog_action (feature : similar_photos) (action : close) (remaining_quota : 2)\n"
+            "logEvent: quota_dialog_action (feature : similar_photos) (action : close) (remaining_quota : 2)\n"
+        )
+        self.assertEqual("PASS", pasted[0].status)
+        self.assertEqual("PASS", pasted[1].status)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,11 +31,19 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --port)
-      PORT="${2:-8765}"
+      if [[ $# -lt 2 || "${2:-}" == -* ]]; then
+        echo "[ERROR] Thiếu giá trị số cổng sau cờ --port (ví dụ: ./run.sh --port 8765)." >&2
+        exit 2
+      fi
+      PORT="$2"
       shift 2
       ;;
     --host)
-      HOST="${2:-127.0.0.1}"
+      if [[ $# -lt 2 || "${2:-}" == -* ]]; then
+        echo "[ERROR] Thiếu địa chỉ sau cờ --host (ví dụ: ./run.sh --host 127.0.0.1)." >&2
+        exit 2
+      fi
+      HOST="$2"
       shift 2
       ;;
     *)
@@ -67,10 +75,10 @@ auto_update_repo() {
   fi
 
   local remote_name=""
-  if git remote | grep -qx "origin"; then
+  if git remote | tr -d '\r' | grep -qx "origin"; then
     remote_name="origin"
   else
-    remote_name="$(git remote | head -n 1)"
+    remote_name="$(git remote | tr -d '\r' | head -n 1)"
   fi
 
   if [[ -z "$remote_name" ]]; then
@@ -79,7 +87,7 @@ auto_update_repo() {
   fi
 
   local branch_name=""
-  branch_name="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+  branch_name="$(git symbolic-ref --quiet --short HEAD 2>/dev/null | tr -d '\r' || true)"
   if [[ -z "$branch_name" ]]; then
     echo "[WARN] Đang ở trạng thái detached HEAD — bỏ qua git pull tự động."
     return 0
@@ -98,36 +106,40 @@ auto_update_repo() {
   fi
 }
 
+PYTHON_CMD=()
 find_python() {
   local candidate
   for candidate in python3 python; do
     if command -v "$candidate" >/dev/null 2>&1; then
       if "$candidate" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" >/dev/null 2>&1; then
-        echo "$candidate"
+        PYTHON_CMD=("$candidate")
         return 0
       fi
     fi
   done
+  if command -v py >/dev/null 2>&1; then
+    if py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" >/dev/null 2>&1; then
+      PYTHON_CMD=("py" "-3")
+      return 0
+    fi
+  fi
   return 1
 }
 
 auto_update_repo
 
 if command -v git >/dev/null 2>&1 && [[ -d ".git" ]]; then
-  CURRENT_VER="$(git log -1 --format='%h - %s (%ci)' 2>/dev/null || echo 'local')"
+  CURRENT_VER="$(git log -1 --format='%h - %s (%ci)' 2>/dev/null | tr -d '\r' || echo 'local')"
   echo "[VERSION] $CURRENT_VER"
 fi
 
-PYTHON_BIN="$(find_python || true)"
-if [[ -z "$PYTHON_BIN" ]]; then
+if ! find_python; then
   echo "[ERROR] Không tìm thấy Python 3.9+ trên máy. Vui lòng cài đặt Python 3 rồi chạy lại ./run.sh" >&2
   exit 1
 fi
 
-export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
-
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
-  "$PYTHON_BIN" -c "import qa_tool.server, qa_tool.validator, qa_tool.spec_v104; print('[CHECK_OK] Môi trường Python & đặc tả Ver 1.0.4 hợp lệ.')"
+  "${PYTHON_CMD[@]}" -c "import qa_tool.server, qa_tool.validator, qa_tool.spec_v104; print('[CHECK_OK] Môi trường Python & đặc tả Ver 1.0.4 hợp lệ.')"
   exit $?
 fi
 
@@ -136,4 +148,4 @@ if [[ "$OPEN_BROWSER" -eq 1 ]]; then
   SERVER_ARGS+=(--open-browser)
 fi
 
-exec "$PYTHON_BIN" -m qa_tool.server "${SERVER_ARGS[@]}"
+exec "${PYTHON_CMD[@]}" -m qa_tool.server "${SERVER_ARGS[@]}"

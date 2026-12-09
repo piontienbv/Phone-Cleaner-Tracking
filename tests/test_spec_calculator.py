@@ -10,17 +10,20 @@ from qa_tool.spec_v104 import (
     EVENTS_SPEC,
     FEATURE_ACTION_TYPES,
     FEATURE_FUNNEL_NAMES,
+    MEDIA_COMPRESS_FEATURES,
     NEWLY_ADDED_FUNNEL_FEATURES,
     QA_SCENARIOS,
     QUOTA_DIALOG_ACTIONS,
     QUOTA_FEATURES,
     USER_PROPERTIES_SPEC,
+    ZIP_COMPRESS_FEATURES,
     build_feature_simulation,
     bytes_to_mb,
     resolvable_cleaned_delta_bytes,
     resolve_storage_free_bucket,
     resolve_storage_used_pct,
     resolve_total_cleaned_mb_bucket,
+    round_two_decimals,
 )
 
 
@@ -152,12 +155,38 @@ class SpecAndCalculatorTest(unittest.TestCase):
         )
         self.assertEqual("balanced", fac["expected_params"]["compress_quality"])
 
-        # file_category nén ZIP luôn buộc compress_quality = none
-        sim_zip = build_feature_simulation("file_category", "compress", "balanced")
-        fac_zip = next(
-            e for e in sim_zip["expected_events"] if e["event_name"] == "feature_action_complete"
-        )
-        self.assertEqual("none", fac_zip["expected_params"]["compress_quality"])
+        # file_category & large_files & duplicate_files nén ZIP luôn buộc compress_quality = none
+        for zip_feat in ("file_category", "large_files", "duplicate_files", "file_compressor"):
+            self.assertIn(zip_feat, ZIP_COMPRESS_FEATURES)
+            sim_zip = build_feature_simulation(zip_feat, "compress", "balanced")
+            fac_zip = next(
+                e for e in sim_zip["expected_events"] if e["event_name"] == "feature_action_complete"
+            )
+            self.assertEqual("none", fac_zip["expected_params"]["compress_quality"])
+
+        # similar_photos, duplicate_images, blurry_photos, duplicate_video đều hỗ trợ nén media
+        for media_feat in (
+            "similar_photos",
+            "duplicate_images",
+            "blurry_photos",
+            "duplicate_video",
+            "video_compressor",
+            "image_compressor",
+            "screenshot",
+            "image_category",
+            "video_category",
+        ):
+            self.assertIn(media_feat, MEDIA_COMPRESS_FEATURES)
+            sim_media = build_feature_simulation(media_feat, "compress", "maximum")
+            fac_media = next(
+                e for e in sim_media["expected_events"] if e["event_name"] == "feature_action_complete"
+            )
+            self.assertEqual("maximum", fac_media["expected_params"]["compress_quality"])
+
+    def test_round_two_decimals_handles_nan_and_infinity_safely(self) -> None:
+        self.assertEqual(0.0, round_two_decimals(float("nan")))
+        self.assertEqual(0.0, round_two_decimals(float("inf")))
+        self.assertEqual(0.0, round_two_decimals(float("-inf")))
 
 
 if __name__ == "__main__":

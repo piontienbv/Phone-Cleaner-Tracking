@@ -3,6 +3,8 @@
 const state = {
   meta: null,
   snapshot: null,
+  adbStreaming: false,
+  draftNotes: {},
   activeLeftTab: "direct",
   activeRightTab: "stream",
   selectedScenarioGroup: "ALL",
@@ -10,8 +12,6 @@ const state = {
   logStatusFilter: "ALL",
   logSearchQuery: "",
   directSimEval: null,
-  lastRenderedRecordCount: -1,
-  lastCheckpointRendered: -1,
   pollTimer: null,
 };
 
@@ -40,6 +40,16 @@ function showToast(msg) {
   banner.classList.remove("hidden");
   clearTimeout(showToast._timer);
   showToast._timer = setTimeout(() => banner.classList.add("hidden"), 4200);
+}
+
+function safeAction(asyncFn) {
+  return async (...args) => {
+    try {
+      await asyncFn(...args);
+    } catch (err) {
+      showToast(`Lỗi: ${err && err.message ? err.message : String(err)}`);
+    }
+  };
 }
 
 async function apiGet(path) {
@@ -131,9 +141,13 @@ function renderAdbDevices(adbInfo) {
 
 function updateAdbLiveIndicator(adbStatus) {
   if (!adbStatus) return;
+  state.adbStreaming = Boolean(adbStatus.streaming);
+  if (state.snapshot) {
+    state.snapshot.adb = adbStatus;
+  }
   const btnToggle = document.getElementById("btnToggleAdb");
   const dot = document.getElementById("adbLiveDot");
-  if (adbStatus.streaming) {
+  if (state.adbStreaming) {
     dot.className = "status-dot dot-live";
     btnToggle.textContent = `Dừng ADB (${adbStatus.active_serial || "Live"})`;
     btnToggle.classList.add("live-active");
@@ -398,14 +412,37 @@ function renderSelectedScenarioDetail() {
     .map((n) => `<div class="note-callout">${escapeHtml(n)}</div>`)
     .join("");
 
-  const currentNote = st.manual && st.manual.note ? st.manual.note : "";
+  // Nếu Tester đang gõ ghi chú dở trong #manualNoteInput khi polling nền chạy, chỉ cập nhật badge mà không xóa focus
+  const activeEl = document.activeElement;
+  if (
+    activeEl &&
+    activeEl.id === "manualNoteInput" &&
+    container.dataset.renderedScenarioId === sc.id
+  ) {
+    const statusHeader = document.getElementById("scenarioLiveBadges");
+    const rulesWrap = document.getElementById("scenarioLiveRules");
+    if (statusHeader) {
+      statusHeader.innerHTML = `Tự động: ${statusTagHtml(st.auto_status)} &nbsp;•&nbsp; Kết luận: ${statusTagHtml(st.effective_status)}`;
+    }
+    if (rulesWrap) {
+      rulesWrap.innerHTML = rulesHtml;
+    }
+    return;
+  }
 
+  const savedNote = st.manual && st.manual.note ? st.manual.note : "";
+  const currentNote =
+    Object.prototype.hasOwnProperty.call(state.draftNotes, sc.id)
+      ? state.draftNotes[sc.id]
+      : savedNote;
+
+  container.dataset.renderedScenarioId = sc.id;
   container.innerHTML = `
     <div class="panel-header-row" style="margin-bottom:8px">
       <h3>${escapeHtml(sc.title)}</h3>
       <button id="btnScenarioCheckpoint" class="btn btn-accent">Đánh dấu mốc &amp; Test</button>
     </div>
-    <div style="margin-bottom:8px">
+    <div id="scenarioLiveBadges" style="margin-bottom:8px">
       Tự động: ${statusTagHtml(st.auto_status)} &nbsp;•&nbsp; Kết luận: ${statusTagHtml(st.effective_status)}
     </div>
     <ol class="step-list">${stepsHtml}</ol>
@@ -413,7 +450,7 @@ function renderSelectedScenarioDetail() {
       <strong>Kết quả mong đợi:</strong> ${escapeHtml(sc.expected_summary)}
     </div>
     <h3>Checklist Tự Động Chấm Từ Mốc <code>#${escapeHtml(state.snapshot.checkpoint_seq)}</code></h3>
-    <div>${rulesHtml}</div>
+    <div id="scenarioLiveRules">${rulesHtml}</div>
     ${notesHtml}
     <div class="verdict-controls">
       <input type="text" id="manualNoteInput" placeholder="Ghi chú của Tester (máy test, số MB, lý do lỗi...)" value="${escapeHtml(currentNote)}" />
@@ -423,18 +460,27 @@ function renderSelectedScenarioDetail() {
     </div>
   `;
 
-  document.getElementById("btnScenarioCheckpoint").addEventListener("click", markCheckpointAction);
+  const noteInputEl = document.getElementById("manualNoteInput");
+  noteInputEl.addEventListener("input", () => {
+    state.draftNotes[sc.id] = noteInputEl.value;
+  });
+
+  document.getElementById("btnScenarioCheckpoint").addEventListener("click", safeAction(markCheckpointAction));
   container.querySelectorAll("[data-verdict]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const note = document.getElementById("manualNoteInput").value;
-      const res = await apiPost("/api/session/verdict", {
-        item_id: sc.id,
-        verdict: btn.dataset.verdict,
-        note,
-      });
-      applySnapshot(res.snapshot);
-      showToast(`Đã cập nhật kết luận cho kịch bản ${sc.id}.`);
-    });
+    btn.addEventListener(
+      "click",
+      safeAction(async () => {
+        const note = document.getElementById("manualNoteInput").value;
+        const res = await apiPost("/api/session/verdict", {
+          item_id: sc.id,
+          verdict: btn.dataset.verdict,
+          note,
+        });
+        delete state.draftNotes[sc.id];
+        applySnapshot(res.snapshot);
+        showToast(`Đã cập nhật kết luận cho kịch bản ${sc.id}.`);
+      })
+    );
   });
 }
 
@@ -850,47 +896,61 @@ function bindGlobalEvents() {
     btn.addEventListener("click", () => switchRightTab(btn.dataset.rightTab));
   });
 
-  document.getElementById("btnMarkCheckpointDirect").addEventListener("click", markCheckpointAction);
+  document.getElementById("btnMarkCheckpointDirect").addEventListener("click", safeAction(markCheckpointAction));
 
-  document.getElementById("btnRefreshDevices").addEventListener("click", async () => {
-    const info = await apiGet("/api/adb/devices");
-    renderAdbDevices(info);
-    showToast(info.message || "Đã làm mới danh sách thiết bị ADB.");
-  });
+  document.getElementById("btnRefreshDevices").addEventListener(
+    "click",
+    safeAction(async () => {
+      const info = await apiGet("/api/adb/devices");
+      renderAdbDevices(info);
+      showToast(info.message || "Đã làm mới danh sách thiết bị ADB.");
+    })
+  );
 
-  document.getElementById("btnToggleAdb").addEventListener("click", async () => {
-    const isStreaming = state.snapshot && state.snapshot.adb && state.snapshot.adb.streaming;
-    if (isStreaming) {
-      const res = await apiPost("/api/adb/stop", {});
-      updateAdbLiveIndicator(res);
-      showToast(res.message);
-    } else {
+  document.getElementById("btnToggleAdb").addEventListener(
+    "click",
+    safeAction(async () => {
+      if (state.adbStreaming) {
+        const res = await apiPost("/api/adb/stop", {});
+        updateAdbLiveIndicator(res);
+        showToast(res.message);
+      } else {
+        const serial = document.getElementById("adbDeviceSelect").value;
+        const res = await apiPost("/api/adb/start", { serial });
+        updateAdbLiveIndicator(res);
+        showToast(res.message);
+      }
+    })
+  );
+
+  document.getElementById("btnClearAdb").addEventListener(
+    "click",
+    safeAction(async () => {
       const serial = document.getElementById("adbDeviceSelect").value;
-      const res = await apiPost("/api/adb/start", { serial });
-      updateAdbLiveIndicator(res);
+      const res = await apiPost("/api/adb/clear", { serial });
       showToast(res.message);
-    }
-  });
+    })
+  );
 
-  document.getElementById("btnClearAdb").addEventListener("click", async () => {
-    const serial = document.getElementById("adbDeviceSelect").value;
-    const res = await apiPost("/api/adb/clear", { serial });
-    showToast(res.message);
-  });
+  document.getElementById("btnLoadDemo").addEventListener(
+    "click",
+    safeAction(async () => {
+      const res = await apiPost("/api/logs/paste", { use_demo: true });
+      applySnapshot(res.snapshot);
+      await refreshDirectSimulation();
+      showToast(`Đã nạp ${res.ingested_count} dòng Log mẫu Demo (có cả PASS, BẮN TRÙNG và SAI SPEC).`);
+    })
+  );
 
-  document.getElementById("btnLoadDemo").addEventListener("click", async () => {
-    const res = await apiPost("/api/logs/paste", { use_demo: true });
-    applySnapshot(res.snapshot);
-    await refreshDirectSimulation();
-    showToast(`Đã nạp ${res.ingested_count} dòng Log mẫu Demo (có cả PASS, BẮN TRÙNG và SAI SPEC).`);
-  });
-
-  document.getElementById("btnResetSession").addEventListener("click", async () => {
-    const res = await apiPost("/api/logs/reset", { keep_verdicts: true });
-    applySnapshot(res.snapshot);
-    await refreshDirectSimulation();
-    showToast("Đã xóa sạch danh sách Log của phiên hiện tại.");
-  });
+  document.getElementById("btnResetSession").addEventListener(
+    "click",
+    safeAction(async () => {
+      const res = await apiPost("/api/logs/reset", { keep_verdicts: true });
+      applySnapshot(res.snapshot);
+      await refreshDirectSimulation();
+      showToast("Đã xóa sạch danh sách Log của phiên hiện tại.");
+    })
+  );
 
   // Modal Dán Logcat
   const modal = document.getElementById("pasteModal");
@@ -902,21 +962,24 @@ function bindGlobalEvents() {
   document.getElementById("btnClearTextarea").addEventListener("click", () => {
     document.getElementById("pasteTextarea").value = "";
   });
-  document.getElementById("btnSubmitPaste").addEventListener("click", async () => {
-    const text = document.getElementById("pasteTextarea").value;
-    if (!text.trim()) {
-      showToast("Vui lòng dán ít nhất 1 dòng Logcat có chứa TESTERCHECKTRACKING.");
-      return;
-    }
-    if (document.getElementById("pasteMarkCheckpointCheck").checked) {
-      await apiPost("/api/session/checkpoint", {});
-    }
-    const res = await apiPost("/api/logs/paste", { text });
-    modal.classList.add("hidden");
-    applySnapshot(res.snapshot);
-    await refreshDirectSimulation();
-    showToast(`Đã phân tích ${res.ingested_count} bản ghi tracking từ đoạn Logcat vừa dán.`);
-  });
+  document.getElementById("btnSubmitPaste").addEventListener(
+    "click",
+    safeAction(async () => {
+      const text = document.getElementById("pasteTextarea").value;
+      if (!text.trim()) {
+        showToast("Vui lòng dán ít nhất 1 dòng Logcat có chứa TESTERCHECKTRACKING.");
+        return;
+      }
+      if (document.getElementById("pasteMarkCheckpointCheck").checked) {
+        await apiPost("/api/session/checkpoint", {});
+      }
+      const res = await apiPost("/api/logs/paste", { text });
+      modal.classList.add("hidden");
+      applySnapshot(res.snapshot);
+      await refreshDirectSimulation();
+      showToast(`Đã phân tích ${res.ingested_count} bản ghi tracking từ đoạn Logcat vừa dán.`);
+    })
+  );
 
   // Lọc luồng log
   document.getElementById("logSearchInput").addEventListener("input", (e) => {
@@ -933,7 +996,7 @@ function bindGlobalEvents() {
   });
 
   // Máy tính nhẩm
-  document.getElementById("btnRunCalc").addEventListener("click", runCalculator);
+  document.getElementById("btnRunCalc").addEventListener("click", safeAction(runCalculator));
 }
 
 window.addEventListener("DOMContentLoaded", () => {

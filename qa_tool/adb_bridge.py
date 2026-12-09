@@ -160,9 +160,35 @@ class AdbLogcatBridge:
             }
 
         devices_info = self.list_devices()
-        online_devices = [d for d in devices_info["devices"] if d["state"] == "device"]
-        chosen_serial = serial
-        if not chosen_serial:
+        all_devices = devices_info["devices"]
+        online_devices = [d for d in all_devices if d["state"] == "device"]
+        chosen_serial = (serial or "").strip() or None
+        if chosen_serial is not None:
+            if chosen_serial.startswith("-"):
+                return {
+                    "ok": False,
+                    "message": f"Mã serial thiết bị không hợp lệ: `{chosen_serial}`.",
+                    **self.get_status(),
+                }
+            matched_dev = next((d for d in all_devices if d["serial"] == chosen_serial), None)
+            if matched_dev is None:
+                return {
+                    "ok": False,
+                    "message": f"Không tìm thấy thiết bị `{chosen_serial}` trong danh sách ADB.",
+                    **self.get_status(),
+                }
+            if matched_dev["state"] != "device":
+                hint = (
+                    "Vui lòng mở màn hình điện thoại và bấm 'Cho phép gỡ lỗi USB' (Allow USB Debugging)."
+                    if matched_dev["state"] == "unauthorized"
+                    else f"Trạng thái hiện tại: `{matched_dev['state']}`."
+                )
+                return {
+                    "ok": False,
+                    "message": f"Thiết bị `{chosen_serial}` chưa sẵn sàng ({matched_dev['state']}). {hint}",
+                    **self.get_status(),
+                }
+        else:
             if not online_devices:
                 return {
                     "ok": False,
@@ -236,6 +262,7 @@ class AdbLogcatBridge:
         with self._lock:
             proc = self._proc
             self._proc = None
+            self._active_serial = None
             if proc is not None and proc.poll() is None:
                 try:
                     proc.terminate()

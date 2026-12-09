@@ -96,6 +96,19 @@ class LogParserTest(unittest.TestCase):
         assert records[0].epoch_hint_sec is not None and records[1].epoch_hint_sec is not None
         self.assertAlmostEqual(0.75, records[1].epoch_hint_sec - records[0].epoch_hint_sec, places=2)
 
+    def test_leap_day_pid_extraction_and_parentheses_inside_param_value(self) -> None:
+        records = parse_log_text(
+            "02-29 08:00:01.200 D/TESTERCHECKTRACKING(21450): logEvent: custom_ev (note : photo (1).jpg) (count : 2)\n"
+            "08:00:02.000 D TESTERCHECKTRACKING: logEvent: custom_ev (note : ok) (count : 2)\n"
+        )
+        self.assertEqual(2, len(records))
+        self.assertEqual("21450", records[0].pid)
+        self.assertEqual("photo (1).jpg", records[0].params["note"])
+        self.assertEqual("2", records[0].params["count"])
+        # Cả hai định dạng có ngày (02-29) và không ngày (HH:MM:SS) đều dùng chung thang giây trong ngày tương thích
+        assert records[0].epoch_hint_sec is not None and records[1].epoch_hint_sec is not None
+        self.assertAlmostEqual(0.8, records[1].epoch_hint_sec - records[0].epoch_hint_sec, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from qa_tool.adb_bridge import AdbLogcatBridge, parse_adb_devices_output
@@ -160,9 +161,74 @@ class ServerAndAdbBridgeTest(unittest.TestCase):
             st_js, _, js_text = api_get("/static/app.js")
             self.assertEqual(200, st_js)
             self.assertIn("loadInitialMeta", js_text)
+            self.assertIn("adbStreaming", js_text)
+            self.assertIn("safeAction", js_text)
+
+            # 7. C2: Kiểm tra chống crash HTTP 400 trên JSON không phải object hoặc số NaN/chuỗi lỗi ở /api/calculator
+            for bad_raw in (b"null", b"[]", b"123"):
+                req_bad = Request(
+                    f"{base_url}/api/logs/paste",
+                    data=bad_raw,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(HTTPError) as ctx:
+                    urlopen(req_bad, timeout=5)
+                self.assertEqual(400, ctx.exception.code)
+                ctx.exception.close()
+
+            for bad_calc in (
+                {"total_gb": "NaN", "free_gb": 10},
+                {"total_gb": "Infinity", "free_gb": 10},
+                {"total_gb": "12,5", "free_gb": 10},
+            ):
+                req_calc = Request(
+                    f"{base_url}/api/calculator",
+                    data=json.dumps(bad_calc).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(HTTPError) as ctx2:
+                    urlopen(req_calc, timeout=5)
+                self.assertEqual(400, ctx2.exception.code)
+                ctx2.exception.close()
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+    def test_i4_adb_start_stream_rejects_unauthorized_or_flag_serial(self) -> None:
+        class StubBridge(AdbLogcatBridge):
+            def __init__(self) -> None:
+                super().__init__(adb_binary=None)
+                self._adb_binary = "/bin/true"
+
+            def list_devices(self):
+                return {
+                    **self.get_status(),
+                    "devices": [
+                        {"serial": "SER_UNAUTH", "state": "unauthorized", "model": "Pixel", "product": ""}
+                    ],
+                    "message": "1 device",
+                }
+
+        stub = StubBridge()
+        res_flag = stub.start_stream("-malicious", on_line=lambda _: None)
+        self.assertFalse(res_flag["ok"])
+        res_unauth = stub.start_stream("SER_UNAUTH", on_line=lambda _: None)
+        self.assertFalse(res_unauth["ok"])
+        self.assertIn("USB Debugging", res_unauth["message"])
+
+    def test_i5_run_sh_missing_port_arg_exits_cleanly_without_hanging(self) -> None:
+        run_sh = REPO_ROOT / "run.sh"
+        bad_port = subprocess.run(
+            ["bash", str(run_sh), "--port"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertNotEqual(0, bad_port.returncode)
 
     def test_run_sh_auto_pulls_latest_code_and_handles_offline_or_dirty_tree(self) -> None:
         run_sh = REPO_ROOT / "run.sh"

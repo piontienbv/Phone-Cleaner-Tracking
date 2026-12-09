@@ -11,6 +11,7 @@ Tệp này đóng vai trò nguồn chân lý duy nhất (Single Source of Truth)
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_HALF_UP
+import math
 from typing import Any
 
 BYTES_PER_KB: int = 1024
@@ -113,6 +114,10 @@ COMPRESS_QUALITY_VALUES: tuple[str, ...] = (
 )
 
 MEDIA_COMPRESS_FEATURES: tuple[str, ...] = (
+    "similar_photos",
+    "duplicate_images",
+    "blurry_photos",
+    "duplicate_video",
     "video_compressor",
     "image_compressor",
     "screenshot",
@@ -121,6 +126,8 @@ MEDIA_COMPRESS_FEATURES: tuple[str, ...] = (
 )
 
 ZIP_COMPRESS_FEATURES: tuple[str, ...] = (
+    "large_files",
+    "duplicate_files",
     "file_compressor",
     "file_category",
 )
@@ -153,41 +160,41 @@ FEATURE_CATALOG: dict[str, dict[str, Any]] = {
     "similar_photos": {
         "label": "Similar Photos (Ảnh tương tự)",
         "entry_path": "File Explorer -> Similar Photos",
-        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash"],
-        "compress_mode": None,
+        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash", "compress"],
+        "compress_mode": "media",
         "quota_feature": "similar_photos",
     },
     "duplicate_images": {
         "label": "Duplicate Photos (Ảnh trùng lặp)",
         "entry_path": "File Explorer -> Duplicate Photos",
-        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash"],
-        "compress_mode": None,
+        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash", "compress"],
+        "compress_mode": "media",
         "quota_feature": "duplicate_photos",
     },
     "blurry_photos": {
         "label": "Blurry Photos (Ảnh bị mờ)",
         "entry_path": "File Explorer -> Blurry Photos",
-        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash"],
-        "compress_mode": None,
+        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash", "compress"],
+        "compress_mode": "media",
         "quota_feature": "blurry_photos",
     },
     "large_files": {
         "label": "Large Files (Tệp dung lượng lớn)",
         "entry_path": "File Explorer -> Large Files",
-        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash"],
-        "compress_mode": None,
+        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash", "compress"],
+        "compress_mode": "zip",
     },
     "duplicate_files": {
         "label": "Duplicate Files (Tệp trùng lặp)",
         "entry_path": "File Explorer -> Duplicate Files",
-        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash"],
-        "compress_mode": None,
+        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash", "compress"],
+        "compress_mode": "zip",
     },
     "duplicate_video": {
         "label": "Duplicate Videos (Video trùng lặp)",
         "entry_path": "File Explorer -> Duplicate Videos",
-        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash"],
-        "compress_mode": None,
+        "actions": ["scan_has_items", "scan_empty", "delete", "move_to_trash", "compress"],
+        "compress_mode": "media",
     },
     "video_compressor": {
         "label": "Video Compressor (Nén video)",
@@ -389,8 +396,8 @@ EVENTS_SPEC: dict[str, dict[str, Any]] = {
         },
         "rules": [
             "Khi action_type là delete, move_to_trash hoặc uninstall -> compress_quality bắt buộc là 'none'.",
-            "Khi action_type là compress trên file_compressor hoặc file_category (nén ZIP) -> compress_quality bắt buộc là 'none'.",
-            "Khi action_type là compress trên ảnh/video (image_compressor, video_compressor, screenshot, image_category, video_category) -> compress_quality thuộc {light, balanced, maximum}.",
+            "Khi action_type là compress trên nhóm nén ZIP (file_compressor, file_category, large_files, duplicate_files) -> compress_quality bắt buộc là 'none'.",
+            "Khi action_type là compress trên nhóm ảnh/video (similar_photos, duplicate_images, blurry_photos, duplicate_video, image_compressor, video_compressor, screenshot, image_category, video_category) -> compress_quality thuộc {light, balanced, maximum}.",
             "Trên 6 tính năng File Explorer (screenshot, file_category, image_category, video_category, duplicate_audio, audio_manager), màn Success phát đồng thời cả feature_action_complete VÀ category_cleaner_action(step='action_success'), nhưng total_cleaned_mb_bucket chỉ cộng 1 lần.",
         ],
     },
@@ -414,7 +421,7 @@ EVENTS_SPEC: dict[str, dict[str, Any]] = {
 
 def round_two_decimals(value: float) -> float:
     """Làm tròn số thực dương tới 2 chữ số thập phân theo chuẩn ROUND_HALF_UP, chặn dưới ở 0.0."""
-    if value <= 0.0:
+    if not math.isfinite(value) or value <= 0.0:
         return 0.0
     dec = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return float(dec)
@@ -1032,11 +1039,20 @@ QA_SCENARIOS: list[dict[str, Any]] = [
         ],
         "match_rules": [
             {
+                "label": "Hiển thị trạng thái không khớp bộ lọc (file_category_no_file_found_show / audio_manager_no_file_found_show / video_cate_no_file_found_show)",
+                "record_type": "event",
+                "name_in": [
+                    "file_category_no_file_found_show",
+                    "audio_manager_no_file_found_show",
+                    "video_cate_no_file_found_show",
+                ],
+            },
+            {
                 "label": "Không được bắn category_cleaner_action (step = empty_show) khi đang lọc tìm kiếm",
                 "forbid_record_type": "event",
                 "forbid_name": "category_cleaner_action",
                 "forbid_equals": {"step": "empty_show"},
-            }
+            },
         ],
     },
 ]

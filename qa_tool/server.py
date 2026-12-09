@@ -6,6 +6,7 @@ import argparse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path
@@ -129,13 +130,20 @@ class QaRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def _read_json_body(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw_len = self.headers.get("Content-Length", "0") or "0"
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise ValueError(f"Content-Length không hợp lệ: {raw_len}") from exc
         if length <= 0:
             return {}
         raw = self.rfile.read(length).decode("utf-8", errors="replace")
         if not raw.strip():
             return {}
-        return json.loads(raw)
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("Payload JSON bắt buộc phải là một object {...}.")
+        return parsed
 
     def _serve_static(self, rel_path: str) -> None:
         safe_target = (STATIC_DIR / rel_path).resolve()
@@ -220,8 +228,8 @@ class QaRequestHandler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json_body()
-        except json.JSONDecodeError as exc:
-            self._send_json({"error": f"JSON không hợp lệ: {exc}"}, status=HTTPStatus.BAD_REQUEST)
+        except (json.JSONDecodeError, ValueError) as exc:
+            self._send_json({"error": f"Dữ liệu đầu vào không hợp lệ: {exc}"}, status=HTTPStatus.BAD_REQUEST)
             return
 
         if path == "/api/logs/paste":
@@ -297,16 +305,32 @@ class QaRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/calculator":
-            total_gb = float(body.get("total_gb", 128.0) or 0.0)
-            free_gb = float(body.get("free_gb", 10.0) or 0.0)
-            prev_cleaned_mb = float(body.get("previous_cleaned_mb", 0.0) or 0.0)
-            delta_mb = float(body.get("delta_mb", 0.0) or 0.0)
+            def _parse_num(key: str, default_val: float) -> float:
+                raw_v = body.get(key, default_val)
+                if raw_v is None or raw_v == "":
+                    return default_val
+                if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float, str)):
+                    raise ValueError(f"Trường `{key}` phải là số thực không âm.")
+                val = float(raw_v)
+                if not math.isfinite(val) or val < 0.0 or val > 1_000_000_000.0:
+                    raise ValueError(f"Giá trị `{key}` ({raw_v}) phải là số hữu hạn không âm.")
+                return val
+
+            try:
+                total_gb = _parse_num("total_gb", 128.0)
+                free_gb = _parse_num("free_gb", 10.0)
+                prev_cleaned_mb = _parse_num("previous_cleaned_mb", 0.0)
+                delta_mb = _parse_num("delta_mb", 0.0)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
             action_source = str(body.get("action_source", "delete"))
 
-            total_bytes = int(round(total_gb * BYTES_PER_GB))
-            free_bytes = int(round(free_gb * BYTES_PER_GB))
-            prev_bytes = int(round(prev_cleaned_mb * BYTES_PER_MB))
-            reported_delta_bytes = int(round(delta_mb * BYTES_PER_MB))
+            total_bytes = max(0, int(round(total_gb * BYTES_PER_GB)))
+            free_bytes = max(0, int(round(free_gb * BYTES_PER_GB)))
+            prev_bytes = max(0, int(round(prev_cleaned_mb * BYTES_PER_MB)))
+            reported_delta_bytes = max(0, int(round(delta_mb * BYTES_PER_MB)))
             counted_delta_bytes = resolvable_cleaned_delta_bytes(action_source, reported_delta_bytes)
             new_total_bytes = max(0, prev_bytes + counted_delta_bytes)
 
