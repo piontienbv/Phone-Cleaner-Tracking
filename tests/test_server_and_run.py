@@ -73,7 +73,7 @@ class ServerAndAdbBridgeTest(unittest.TestCase):
             self.assertEqual(200, status)
             meta = json.loads(body)
             self.assertEqual(7, len(meta["user_properties_spec"]))
-            self.assertEqual(5, len(meta["events_spec"]))
+            self.assertEqual(8, len(meta["events_spec"]))
             self.assertEqual(17, len(meta["feature_catalog"]))
             self.assertFalse(meta["adb"]["adb_available"])
 
@@ -125,6 +125,8 @@ class ServerAndAdbBridgeTest(unittest.TestCase):
                         "12:00:01.000 D TESTERCHECKTRACKING: logEvent: feature_action_complete "
                         "(feature_name : image_category) (action_type : delete) (items_processed : 1) "
                         "(space_saved_mb : 1.5) (compress_quality : none)\n"
+                        "12:00:01.003 D TESTERCHECKTRACKING: logEvent: clean_success_param "
+                        "(feature_name : image_category) (item_count : 1) (freed_mb : 1.5)\n"
                         "12:00:01.005 D TESTERCHECKTRACKING: logEvent: category_cleaner_action "
                         "(category_type : image_category) (step : action_success) (items_count : 1) (size_mb : 1.5)\n"
                     )

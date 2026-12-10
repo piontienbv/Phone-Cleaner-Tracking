@@ -323,7 +323,7 @@ function initScenarioControls() {
     .map(
       (g) =>
         `<button class="chip ${g === "ALL" ? "active" : ""}" data-group="${escapeHtml(g)}">${
-          g === "ALL" ? "Tất cả (12)" : escapeHtml(g)
+          g === "ALL" ? `Tất cả (${scenarios.length})` : escapeHtml(g)
         }</button>`
     )
     .join("");
@@ -654,7 +654,7 @@ function renderCoverageMatrices() {
   if (!state.snapshot) return;
   const cov = state.snapshot.coverage;
 
-  // 1. Bảng 17 tính năng Feature Funnel
+  // 1. Bảng 17 tính năng Feature Funnel + 3 sự kiện MO bổ sung
   const funnelRows = Object.entries(cov.funnel_features)
     .map(([fn, info]) => {
       const badge = info.is_newly_added
@@ -663,7 +663,18 @@ function renderCoverageMatrices() {
         ? `<span class="tag tag-dual">Dual</span>`
         : `<span class="tag tag-wait">Chuẩn</span>`;
       const scanCell = info.scan_passed ? statusTagHtml("PASS") : `<span class="hint-text">Chưa</span>`;
+      const scanParamCell = info.scan_param_passed ? statusTagHtml("PASS") : `<span class="hint-text">Chưa</span>`;
       const actCell = info.action_passed ? statusTagHtml("PASS") : `<span class="hint-text">Chưa</span>`;
+      const cleanParamCell = !info.supports_clean
+        ? `<span style="color:#475569">N/A</span>`
+        : info.clean_param_passed
+        ? statusTagHtml("PASS")
+        : `<span class="hint-text">Chưa</span>`;
+      const cmpParamCell = !info.supports_compress
+        ? `<span style="color:#475569">N/A</span>`
+        : info.compress_param_passed
+        ? statusTagHtml("PASS")
+        : `<span class="hint-text">Chưa</span>`;
       const acts = info.actions_seen.length ? info.actions_seen.map(escapeHtml).join(", ") : "—";
       const errCell =
         info.fail_or_dup_count > 0
@@ -674,7 +685,10 @@ function renderCoverageMatrices() {
           <td><code>${escapeHtml(fn)}</code><div class="hint-text" style="margin:2px 0 0">${escapeHtml(info.label)}</div></td>
           <td>${badge}</td>
           <td>${scanCell}</td>
+          <td>${scanParamCell}</td>
           <td>${actCell}</td>
+          <td>${cleanParamCell}</td>
+          <td>${cmpParamCell}</td>
           <td>${acts}</td>
           <td>${errCell}</td>
         </tr>
@@ -689,7 +703,10 @@ function renderCoverageMatrices() {
           <th>Tính năng (<code>feature_name</code>)</th>
           <th>Phân loại</th>
           <th><code>feature_scan_complete</code></th>
+          <th><code>scan_result_param</code></th>
           <th><code>feature_action_complete</code></th>
+          <th><code>clean_success_param</code></th>
+          <th><code>compress_success_param</code></th>
           <th>Action đã đạt</th>
           <th>Lỗi / Trùng</th>
         </tr>
@@ -817,7 +834,7 @@ function renderSpecReference() {
 
   container.innerHTML = `
     <div class="section-block">
-      <h3>5 Analytics Events Chuẩn Ver 1.0.4</h3>
+      <h3>8 Analytics Events Chuẩn Ver 1.0.4 + MO Bổ Sung</h3>
       ${eventsHtml}
     </div>
     <div class="section-block">

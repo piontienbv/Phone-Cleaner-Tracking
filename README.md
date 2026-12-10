@@ -1,6 +1,6 @@
 # Phone Cleaner — Tracking QA Workbench (`Ver 1.0.4`)
 
-Công cụ Web Local dành cho **QA / Tester** kiểm thử bộ sự kiện Analytics và User Properties của ứng dụng **Phone Cleaner** theo tài liệu `Tracking_Phone Cleaner.xlsx` (Sheet `Ver 1.0.4`, đã đồng bộ đầy đủ **17 tính năng** trong `File Explorer` / `Junk Clean` / `App Manager`).
+Công cụ Web Local dành cho **QA / Tester** kiểm thử bộ sự kiện Analytics và User Properties của ứng dụng **Phone Cleaner** theo tài liệu `Tracking_Phone Cleaner.xlsx` (Sheet `Ver 1.0.4` + **3 sự kiện MO bổ sung**: `scan_result_param`, `clean_success_param`, `compress_success_param`, đã đồng bộ đầy đủ **17 tính năng** trong `File Explorer` / `Junk Clean` / `App Manager`).
 
 - **Không cần cài đặt thư viện ngoài (`Zero-dependency`):** Chỉ dùng Python 3 có sẵn trên máy, không cần `npm install` hay `pip install`.
 - **Tự động cập nhật mỗi lần mở:** Chạy `./run.sh` sẽ tự động `git pull --ff-only` lấy quy tắc/kịch bản mới nhất từ GitHub rồi mới mở giao diện Web trên trình duyệt.

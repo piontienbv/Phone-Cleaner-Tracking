@@ -336,6 +336,74 @@ def validate_single_record(record: ParsedLogRecord) -> tuple[bool, list[Validati
                     )
                 )
 
+    elif record.name == "scan_result_param":
+        items = parsed_ints.get("item_count")
+        found_mb = parsed_doubles.get("found_mb")
+        if items == 0 and found_mb is not None and found_mb != 0.0:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    field="found_mb",
+                    message=f"Khi `item_count = 0`, `found_mb` bắt buộc bằng `0.0` (nhận được `{found_mb}`).",
+                )
+            )
+
+    elif record.name == "clean_success_param":
+        feat = actual_params.get("feature_name", "")
+        if feat in FEATURE_CATALOG:
+            clean_acts = [
+                a
+                for a in FEATURE_CATALOG[feat]["actions"]
+                if a in {"delete", "move_to_trash", "uninstall"}
+            ]
+            if not clean_acts:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        field="feature_name",
+                        message=(
+                            f"Tính năng `{feat}` chỉ hỗ trợ nén (không có nhánh xóa/chuyển thùng rác/gỡ app), "
+                            "không được bắn `clean_success_param`."
+                        ),
+                    )
+                )
+
+    elif record.name == "compress_success_param":
+        feat = actual_params.get("feature_name", "")
+        qual = actual_params.get("quality", "")
+        if feat in FEATURE_CATALOG and "compress" not in FEATURE_CATALOG[feat]["actions"]:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    field="feature_name",
+                    message=(
+                        f"Tính năng `{feat}` không hỗ trợ nén, không được bắn `compress_success_param`."
+                    ),
+                )
+            )
+        elif feat in ZIP_COMPRESS_FEATURES and qual and qual != "none":
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    field="quality",
+                    message=(
+                        f"`{feat}` nén tệp ZIP nên `quality` trên `compress_success_param` bắt buộc là `none` "
+                        f"(nhận được `{qual}`)."
+                    ),
+                )
+            )
+        elif feat in MEDIA_COMPRESS_FEATURES and qual and qual not in {"light", "balanced", "maximum"}:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    field="quality",
+                    message=(
+                        f"`{feat}` nén ảnh/video nên `quality` bắt buộc thuộc {{light, balanced, maximum}} "
+                        f"(nhận được `{qual}`)."
+                    ),
+                )
+            )
+
     return True, issues
 
 
@@ -446,6 +514,12 @@ class TrackingQaSession:
                 record.name,
                 record.params.get("feature_name", ""),
                 record.params.get("items_found", ""),
+            )
+        if record.name == "scan_result_param":
+            return (
+                record.name,
+                record.params.get("feature_name", ""),
+                record.params.get("item_count", ""),
             )
         return (record.name, tuple(sorted(record.params.items())))
 
@@ -586,8 +660,15 @@ class TrackingQaSession:
                 "is_newly_added": fn in NEWLY_ADDED_FUNNEL_FEATURES,
                 "is_dual_emission": fn in DUAL_EMISSION_FEATURES,
                 "supported_actions": FEATURE_CATALOG[fn]["actions"],
+                "supports_clean": any(
+                    a in {"delete", "move_to_trash", "uninstall"} for a in FEATURE_CATALOG[fn]["actions"]
+                ),
+                "supports_compress": "compress" in FEATURE_CATALOG[fn]["actions"],
                 "scan_passed": False,
                 "action_passed": False,
+                "scan_param_passed": False,
+                "clean_param_passed": False,
+                "compress_param_passed": False,
                 "actions_seen": [],
                 "fail_or_dup_count": 0,
             }
@@ -633,6 +714,27 @@ class TrackingQaSession:
                             funnel_cov[fn]["actions_seen"].append(act)
                     else:
                         funnel_cov[fn]["fail_or_dup_count"] += 1
+            elif r.name == "scan_result_param":
+                fn = r.params.get("feature_name", "")
+                if fn in funnel_cov:
+                    if ev.status == "PASS":
+                        funnel_cov[fn]["scan_param_passed"] = True
+                    else:
+                        funnel_cov[fn]["fail_or_dup_count"] += 1
+            elif r.name == "clean_success_param":
+                fn = r.params.get("feature_name", "")
+                if fn in funnel_cov:
+                    if ev.status == "PASS":
+                        funnel_cov[fn]["clean_param_passed"] = True
+                    else:
+                        funnel_cov[fn]["fail_or_dup_count"] += 1
+            elif r.name == "compress_success_param":
+                fn = r.params.get("feature_name", "")
+                if fn in funnel_cov:
+                    if ev.status == "PASS":
+                        funnel_cov[fn]["compress_param_passed"] = True
+                    else:
+                        funnel_cov[fn]["fail_or_dup_count"] += 1
             elif r.name == "category_cleaner_action":
                 ct = r.params.get("category_type", "")
                 st = r.params.get("step", "")
@@ -653,6 +755,9 @@ class TrackingQaSession:
                 "user_properties_total": len(USER_PROPERTIES_SPEC),
                 "funnel_scan_passed": sum(1 for v in funnel_cov.values() if v["scan_passed"]),
                 "funnel_action_passed": sum(1 for v in funnel_cov.values() if v["action_passed"]),
+                "scan_param_passed": sum(1 for v in funnel_cov.values() if v["scan_param_passed"]),
+                "clean_param_passed": sum(1 for v in funnel_cov.values() if v["clean_param_passed"]),
+                "compress_param_passed": sum(1 for v in funnel_cov.values() if v["compress_param_passed"]),
                 "funnel_total": len(FEATURE_FUNNEL_NAMES),
                 "category_covered": sum(1 for v in category_cov.values() if len(v["steps_passed"]) > 0),
                 "category_total": len(CATEGORY_CLEANER_TYPES),
@@ -949,19 +1054,30 @@ class TrackingQaSession:
             lines.extend(
                 [
                     "",
-                    "## 2. Ma Trận 17 Tính Năng Feature Funnel",
+                    "## 2. Ma Trận 17 Tính Năng Feature Funnel & 3 Sự Kiện MO Bổ Sung",
                     "",
-                    "| Tính năng (`feature_name`) | Nhóm | `feature_scan_complete` | `feature_action_complete` | Hành động đã test | Lỗi / Trùng |",
-                    "| --- | --- | --- | --- | --- | --- |",
+                    "| Tính năng (`feature_name`) | Nhóm | `feature_scan_complete` | `scan_result_param` | `feature_action_complete` | `clean_success_param` | `compress_success_param` | Hành động đã test | Lỗi / Trùng |",
+                    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
                 ]
             )
             for fn, fstate in cov["funnel_features"].items():
                 tag = "Dual + Mới" if fstate["is_newly_added"] else ("Dual" if fstate["is_dual_emission"] else "Chuẩn")
                 scan_mark = "PASS" if fstate["scan_passed"] else "Chưa test"
+                scan_p_mark = "PASS" if fstate["scan_param_passed"] else "Chưa test"
                 act_mark = "PASS" if fstate["action_passed"] else "Chưa test"
+                clean_p_mark = (
+                    ("PASS" if fstate["clean_param_passed"] else "Chưa test")
+                    if fstate["supports_clean"]
+                    else "N/A"
+                )
+                cmp_p_mark = (
+                    ("PASS" if fstate["compress_param_passed"] else "Chưa test")
+                    if fstate["supports_compress"]
+                    else "N/A"
+                )
                 acts = ", ".join(fstate["actions_seen"]) if fstate["actions_seen"] else "—"
                 lines.append(
-                    f"| `{fn}` | {tag} | {scan_mark} | {act_mark} | {acts} | {fstate['fail_or_dup_count']} |"
+                    f"| `{fn}` | {tag} | {scan_mark} | {scan_p_mark} | {act_mark} | {clean_p_mark} | {cmp_p_mark} | {acts} | {fstate['fail_or_dup_count']} |"
                 )
 
             lines.extend(

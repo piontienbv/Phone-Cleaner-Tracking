@@ -101,8 +101,10 @@ class ValidatorAndSessionTest(unittest.TestCase):
         partial = session.evaluate_custom_simulation("image_category", "delete", "none", since_seq=cp)
         self.assertEqual("WAITING", partial["overall_status"])
 
-        # Bổ sung category_cleaner_action(step=action_success) -> PASS hoàn chỉnh!
+        # Bổ sung clean_success_param và category_cleaner_action(step=action_success) -> PASS hoàn chỉnh!
         session.ingest_text(
+            "11:20:01.005 D TESTERCHECKTRACKING: logEvent: clean_success_param "
+            "(feature_name : image_category) (item_count : 2) (freed_mb : 3.4)\n"
             "11:20:01.010 D TESTERCHECKTRACKING: logEvent: category_cleaner_action "
             "(category_type : image_category) (step : action_success) (items_count : 2) (size_mb : 3.4)\n"
         )
@@ -211,6 +213,47 @@ class ValidatorAndSessionTest(unittest.TestCase):
         )
         self.assertEqual("PASS", pasted[0].status)
         self.assertEqual("PASS", pasted[1].status)
+
+    def test_mo_three_supplementary_events_validation_and_coverage(self) -> None:
+        session = TrackingQaSession()
+        ok_records = session.ingest_text(
+            "13:00:01.000 D TESTERCHECKTRACKING: logEvent: scan_result_param "
+            "(feature_name : image_category) (item_count : 12) (found_mb : 18.5)\n"
+            "13:00:03.000 D TESTERCHECKTRACKING: logEvent: clean_success_param "
+            "(feature_name : image_category) (item_count : 3) (freed_mb : 4.2)\n"
+            "13:00:05.000 D TESTERCHECKTRACKING: logEvent: compress_success_param "
+            "(feature_name : image_category) (before_mb : 10.0) (after_mb : 3.5) (quality : balanced)\n"
+            "13:00:07.000 D TESTERCHECKTRACKING: logEvent: compress_success_param "
+            "(feature_name : file_category) (before_mb : 8.0) (after_mb : 4.1) (quality : none)\n"
+        )
+        for rec in ok_records:
+            self.assertEqual("PASS", rec.status)
+
+        snap = session.get_snapshot()
+        img_cov = snap["coverage"]["funnel_features"]["image_category"]
+        self.assertTrue(img_cov["scan_param_passed"])
+        self.assertTrue(img_cov["clean_param_passed"])
+        self.assertTrue(img_cov["compress_param_passed"])
+
+        bad_records = session.ingest_text(
+            # 1. scan_result_param item_count=0 nhưng found_mb > 0 -> FAIL
+            "13:01:01.000 D TESTERCHECKTRACKING: logEvent: scan_result_param "
+            "(feature_name : similar_photos) (item_count : 0) (found_mb : 2.5)\n"
+            # 2. clean_success_param trên video_compressor (chỉ có nén) -> FAIL
+            "13:01:02.000 D TESTERCHECKTRACKING: logEvent: clean_success_param "
+            "(feature_name : video_compressor) (item_count : 1) (freed_mb : 1.0)\n"
+            # 3. compress_success_param trên junk_clean (không hỗ trợ nén) -> FAIL
+            "13:01:03.000 D TESTERCHECKTRACKING: logEvent: compress_success_param "
+            "(feature_name : junk_clean) (before_mb : 5.0) (after_mb : 2.0) (quality : none)\n"
+            # 4. compress_success_param trên file_category (ZIP) nhưng quality != none -> FAIL
+            "13:01:04.000 D TESTERCHECKTRACKING: logEvent: compress_success_param "
+            "(feature_name : file_category) (before_mb : 5.0) (after_mb : 2.0) (quality : light)\n"
+            # 5. compress_success_param trên image_category (media) nhưng quality = none -> FAIL
+            "13:01:05.000 D TESTERCHECKTRACKING: logEvent: compress_success_param "
+            "(feature_name : image_category) (before_mb : 5.0) (after_mb : 2.0) (quality : none)\n"
+        )
+        for idx, rec in enumerate(bad_records):
+            self.assertEqual("FAIL", rec.status, f"Bản ghi lỗi MO #{idx} phải FAIL")
 
 
 if __name__ == "__main__":

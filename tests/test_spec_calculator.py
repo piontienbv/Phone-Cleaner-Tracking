@@ -44,7 +44,7 @@ class SpecAndCalculatorTest(unittest.TestCase):
             },
             set(USER_PROPERTIES_SPEC.keys()),
         )
-        self.assertEqual(5, len(EVENTS_SPEC))
+        self.assertEqual(8, len(EVENTS_SPEC))
         self.assertEqual(
             {
                 "quota_limit_reached",
@@ -52,6 +52,9 @@ class SpecAndCalculatorTest(unittest.TestCase):
                 "feature_scan_complete",
                 "feature_action_complete",
                 "category_cleaner_action",
+                "scan_result_param",
+                "clean_success_param",
+                "compress_success_param",
             },
             set(EVENTS_SPEC.keys()),
         )
@@ -149,11 +152,22 @@ class SpecAndCalculatorTest(unittest.TestCase):
         self.assertTrue(sim_img["is_dual_emission"])
         expected_names = [e["event_name"] for e in sim_img["expected_events"]]
         self.assertIn("feature_action_complete", expected_names)
+        self.assertIn("compress_success_param", expected_names)
         self.assertIn("category_cleaner_action", expected_names)
         fac = next(
             e for e in sim_img["expected_events"] if e["event_name"] == "feature_action_complete"
         )
         self.assertEqual("balanced", fac["expected_params"]["compress_quality"])
+        csp = next(
+            e for e in sim_img["expected_events"] if e["event_name"] == "compress_success_param"
+        )
+        self.assertEqual("balanced", csp["expected_params"]["quality"])
+
+        sim_scan = build_feature_simulation("similar_photos", "scan_has_items")
+        self.assertIn("scan_result_param", [e["event_name"] for e in sim_scan["expected_events"]])
+
+        sim_clean = build_feature_simulation("similar_photos", "delete")
+        self.assertIn("clean_success_param", [e["event_name"] for e in sim_clean["expected_events"]])
 
         # file_category & large_files & duplicate_files nén ZIP luôn buộc compress_quality = none
         for zip_feat in ("file_category", "large_files", "duplicate_files", "file_compressor"):

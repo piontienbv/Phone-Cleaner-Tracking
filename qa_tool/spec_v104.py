@@ -416,6 +416,49 @@ EVENTS_SPEC: dict[str, dict[str, Any]] = {
             "Trong File Category và Audio Manager, gõ từ khóa tìm kiếm hoặc chọn bộ lọc không khớp KHÔNG được bắn nhầm step='empty_show'.",
         ],
     },
+    "scan_result_param": {
+        "category": "MO Bổ Sung - Quota Tier Calibration",
+        "trigger": "Bắn song song đúng 1 lần cùng `feature_scan_complete` khi hoàn tất quét trên đủ 17 tính năng (kể cả khi `item_count = 0`).",
+        "description": "Đo phân bố số mục và dung lượng quét thật để tinh chỉnh tier quota n1, n2.",
+        "params": {
+            "feature_name": {"type": "string", "allowed_values": list(FEATURE_FUNNEL_NAMES)},
+            "item_count": {"type": "int", "min": 0},
+            "found_mb": {"type": "double", "min": 0.0},
+        },
+        "rules": [
+            "Nếu item_count == 0 thì found_mb bắt buộc bằng 0.0.",
+            "Luôn đi cặp 1-1 với `feature_scan_complete` và không bắn lặp khi xoay màn hình.",
+        ],
+    },
+    "clean_success_param": {
+        "category": "MO Bổ Sung - Clean Value",
+        "trigger": "Bắn song song đúng 1 lần cùng `feature_action_complete` tại màn Success cho các thao tác `delete`, `move_to_trash`, `uninstall`.",
+        "description": "Đo trực tiếp số lượng mục và dung lượng người dùng vừa dọn dẹp/gỡ bỏ.",
+        "params": {
+            "feature_name": {"type": "string", "allowed_values": list(FEATURE_FUNNEL_NAMES)},
+            "item_count": {"type": "int", "min": 0},
+            "freed_mb": {"type": "double", "min": 0.0},
+        },
+        "rules": [
+            "Chỉ bắn cho các tính năng có nhánh delete / move_to_trash / uninstall (KHÔNG bắn cho nhánh compress và 3 công cụ chỉ nén).",
+        ],
+    },
+    "compress_success_param": {
+        "category": "MO Bổ Sung - Compression Efficiency",
+        "trigger": "Bắn song song đúng 1 lần cùng `feature_action_complete(action_type='compress')` tại đủ 13 màn Compress Success.",
+        "description": "Đo dung lượng trước và sau khi nén để đánh giá hiệu quả nén và tinh chỉnh ngưỡng khóa.",
+        "params": {
+            "feature_name": {"type": "string", "allowed_values": list(FEATURE_FUNNEL_NAMES)},
+            "before_mb": {"type": "double", "min": 0.0},
+            "after_mb": {"type": "double", "min": 0.0},
+            "quality": {"type": "string", "allowed_values": list(COMPRESS_QUALITY_VALUES)},
+        },
+        "rules": [
+            "Chỉ bắn trên 13 tính năng có nhánh nén (KHÔNG bắn trên junk_clean, app_manager, duplicate_audio, audio_manager).",
+            "Với 4 tính năng nén ZIP (file_compressor, file_category, large_files, duplicate_files) -> quality bắt buộc là 'none'.",
+            "Với 9 tính năng nén ảnh/video -> quality bắt buộc thuộc {light, balanced, maximum}.",
+        ],
+    },
 }
 
 
@@ -552,6 +595,23 @@ def build_feature_simulation(
                 },
             }
         )
+        expected_events.append(
+            {
+                "event_name": "scan_result_param",
+                "description": "Sự kiện MO bổ sung bắn song song cùng `feature_scan_complete`.",
+                "expected_params": {
+                    "feature_name": feature_name,
+                    "item_count": ">= 1 (Int)",
+                    "found_mb": ">= 0.0 (Double)",
+                },
+                "match_rule": {
+                    "record_type": "event",
+                    "name": "scan_result_param",
+                    "equals": {"feature_name": feature_name},
+                    "int_min": {"item_count": 1},
+                },
+            }
+        )
         if is_dual:
             expected_events.append(
                 {
@@ -592,6 +652,22 @@ def build_feature_simulation(
                     "record_type": "event",
                     "name": "feature_scan_complete",
                     "equals": {"feature_name": feature_name, "items_found": "0"},
+                },
+            }
+        )
+        expected_events.append(
+            {
+                "event_name": "scan_result_param",
+                "description": "Sự kiện MO bổ sung bắn song song khi quét ra 0 mục.",
+                "expected_params": {
+                    "feature_name": feature_name,
+                    "item_count": "0",
+                    "found_mb": "0.0",
+                },
+                "match_rule": {
+                    "record_type": "event",
+                    "name": "scan_result_param",
+                    "equals": {"feature_name": feature_name, "item_count": "0"},
                 },
             }
         )
@@ -673,6 +749,46 @@ def build_feature_simulation(
                 },
             }
         )
+
+        if action_mode == "compress":
+            expected_events.append(
+                {
+                    "event_name": "compress_success_param",
+                    "description": "Sự kiện MO bổ sung đo dung lượng trước & sau nén (`before_mb`, `after_mb`, `quality`).",
+                    "expected_params": {
+                        "feature_name": feature_name,
+                        "before_mb": ">= 0.0 (Double)",
+                        "after_mb": ">= 0.0 (Double)",
+                        "quality": effective_quality,
+                    },
+                    "match_rule": {
+                        "record_type": "event",
+                        "name": "compress_success_param",
+                        "equals": {
+                            "feature_name": feature_name,
+                            "quality": effective_quality,
+                        },
+                    },
+                }
+            )
+        else:
+            expected_events.append(
+                {
+                    "event_name": "clean_success_param",
+                    "description": f"Sự kiện MO bổ sung bắn song song khi hoàn tất `{action_mode}`.",
+                    "expected_params": {
+                        "feature_name": feature_name,
+                        "item_count": ">= 1 (Int)",
+                        "freed_mb": ">= 0.0 (Double)",
+                    },
+                    "match_rule": {
+                        "record_type": "event",
+                        "name": "clean_success_param",
+                        "equals": {"feature_name": feature_name},
+                        "int_min": {"item_count": 1},
+                    },
+                }
+            )
 
         if is_dual and action_mode in {"delete", "move_to_trash", "compress"}:
             if action_mode == "compress" and compress_mode in {"media", "zip"}:
@@ -998,6 +1114,39 @@ QA_SCENARIOS: list[dict[str, Any]] = [
         ],
     },
     {
+        "id": "funnel_05_mo_three_param_events",
+        "group": "C. Feature Funnel (17 Tính năng)",
+        "title": "C5. [MO Bổ Sung] Kiểm tra bộ 3 scan_result_param, clean_success_param & compress_success_param",
+        "target": "scan_result_param + clean_success_param + compress_success_param (before_mb, after_mb, quality)",
+        "steps": [
+            "Bấm `Đánh dấu mốc & Bắt đầu test`.",
+            "Vào 1 tính năng có cả Xóa và Nén (ví dụ `Similar Photos`, `Screenshot` hoặc `Image Category`) -> chờ quét xong màn Results.",
+            "Chọn 1 ảnh test an toàn -> bấm `Delete` (hoặc `Move to Trash`) tới màn `Success`.",
+            "Quay lại chọn 1 ảnh khác -> vào `Compress` -> bấm `Compress now` tới màn `Compress Success`.",
+        ],
+        "expected_summary": "Quét xong bắn `scan_result_param`; xóa/chuyển thùng rác bắn `clean_success_param`; nén xong bắn `compress_success_param` có đủ `before_mb`, `after_mb`, `quality`.",
+        "notes": [
+            "Với 4 tính năng nén ZIP (`file_compressor`, `file_category`, `large_files`, `duplicate_files`), tham số `quality` trên `compress_success_param` bắt buộc bằng `none`."
+        ],
+        "match_rules": [
+            {
+                "label": "Bắn scan_result_param hợp lệ (feature_name, item_count, found_mb)",
+                "record_type": "event",
+                "name": "scan_result_param",
+            },
+            {
+                "label": "Bắn clean_success_param hợp lệ (feature_name, item_count, freed_mb)",
+                "record_type": "event",
+                "name": "clean_success_param",
+            },
+            {
+                "label": "Bắn compress_success_param hợp lệ (feature_name, before_mb, after_mb, quality)",
+                "record_type": "event",
+                "name": "compress_success_param",
+            },
+        ],
+    },
+    {
         "id": "cat_01_device_status",
         "group": "D. Category Cleaner & Case Âm Tính",
         "title": "D1. Kiểm tra Device Status bắn scan_start và result_show với items_count = 0, size_mb = 0.0",
@@ -1068,10 +1217,14 @@ DEMO_LOG_SAMPLE: str = """12-09 16:10:01.102 D/TESTERCHECKTRACKING(21450): setUs
 12-09 16:10:08.420 D/TESTERCHECKTRACKING(21450): logEvent: file_explorer_item_click_param (item_name : image_category)
 12-09 16:10:08.610 D/TESTERCHECKTRACKING(21450): logEvent: category_cleaner_action (category_type : image_category) (step : result_show) (items_count : 24) (size_mb : 48.65)
 12-09 16:10:08.612 D/TESTERCHECKTRACKING(21450): logEvent: feature_scan_complete (feature_name : image_category) (items_found : 24) (size_found_mb : 48.65) (scan_duration_sec : 0.42)
+12-09 16:10:08.613 D/TESTERCHECKTRACKING(21450): logEvent: scan_result_param (feature_name : image_category) (item_count : 24) (found_mb : 48.65)
 12-09 16:10:15.200 D/TESTERCHECKTRACKING(21450): logEvent: image_category_delete_tap
 12-09 16:10:18.930 D/TESTERCHECKTRACKING(21450): logEvent: feature_action_complete (feature_name : image_category) (action_type : delete) (items_processed : 3) (space_saved_mb : 6.4) (compress_quality : none)
+12-09 16:10:18.931 D/TESTERCHECKTRACKING(21450): logEvent: clean_success_param (feature_name : image_category) (item_count : 3) (freed_mb : 6.4)
 12-09 16:10:18.932 D/TESTERCHECKTRACKING(21450): logEvent: category_cleaner_action (category_type : image_category) (step : action_success) (items_count : 3) (size_mb : 6.4)
 12-09 16:10:18.935 D/TESTERCHECKTRACKING(21450): setUserProperty: total_cleaned_mb_bucket = <100MB
+12-09 16:10:22.400 D/TESTERCHECKTRACKING(21450): logEvent: feature_action_complete (feature_name : image_category) (action_type : compress) (items_processed : 2) (space_saved_mb : 3.1) (compress_quality : balanced)
+12-09 16:10:22.402 D/TESTERCHECKTRACKING(21450): logEvent: compress_success_param (feature_name : image_category) (before_mb : 5.2) (after_mb : 2.1) (quality : balanced)
 12-09 16:10:25.100 D/TESTERCHECKTRACKING(21450): logEvent: quota_limit_reached (feature : similar_photos) (selected_count : 8) (remaining_quota : 3)
 12-09 16:10:28.450 D/TESTERCHECKTRACKING(21450): logEvent: quota_dialog_action (feature : similar_photos) (action : watch_ad) (remaining_quota : 3)
 12-09 16:10:35.100 D/TESTERCHECKTRACKING(21450): logEvent: feature_scan_complete (feature_name : similar_photos) (items_found : 12) (size_found_mb : 19.5) (scan_duration_sec : 1.15)
